@@ -1,0 +1,34 @@
+services:
+  app:
+    build: .
+    env_file: .env
+    environment:
+      MONGO_URL: mongodb://mongo:27017/?replicaSet=rs0
+      PORT: 3000
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      mongo:
+        condition: service_healthy
+  mongo:
+    image: mongo:8.0
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
+    healthcheck:
+      test:
+        - CMD
+        - mongosh
+        - --quiet
+        - --eval
+        - |
+          try { rs.status() } catch (e) {
+            if (e.code !== 94) throw e
+            rs.initiate({_id: "rs0", members: [{_id: 0, host: "mongo:27017"}]})
+          }
+          quit(db.hello().isWritablePrimary ? 0 : 1)
+      interval: 5s
+      timeout: 3s
+      retries: 15
+    volumes:
+      - mongo:/data/db
+volumes:
+  mongo:

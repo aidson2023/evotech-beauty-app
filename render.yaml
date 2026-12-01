@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: evotech-beauty-app
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: DB_NAME
+        value: evotech_beauty_demo
+      - key: SEED_DEMO_DATA
+        value: "true"
+      - key: APP_ORIGIN
+        sync: false
+      - key: MONGO_URL
+        sync: false
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: DEMO_ACCESS_PASSWORD
+        sync: false

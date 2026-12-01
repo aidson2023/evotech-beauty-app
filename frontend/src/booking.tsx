@@ -3,7 +3,7 @@ import { CalendarDays, Check, Clock3, LockKeyhole } from 'lucide-react'
 import { api, day, displayDate, money, storage, upload } from './data'
 import type { Booking, Catalog } from './data'
 
-export default function BookingFlow({ catalog, initial, online, manual = false }: { catalog: Catalog; initial: string; online: boolean; manual?: boolean }) {
+export default function BookingFlow({ catalog, initial, online, manual = false, onCreated }: { catalog: Catalog; initial: string; online: boolean; manual?: boolean; onCreated?: () => void }) {
   const [step, setStep] = useState(0)
   const [service, setService] = useState(initial)
   const [professional, setProfessional] = useState('')
@@ -40,6 +40,7 @@ export default function BookingFlow({ catalog, initial, online, manual = false }
       const booking = await api<Booking>(manual ? '/admin/bookings' : '/bookings', 'POST', { service, professional, date, time, name, phone, notes, consent, optionalSignal })
       if (!manual && booking.token) storage.set('reservations', [...new Set([...storage.get<string[]>('reservations', []), booking.token])])
       setResult(booking)
+      onCreated?.()
       if (photo) await upload('/bookings/' + booking.token + '/inspiration', photo).catch(() => setError('Reserva criada. A foto de inspiração não pôde ser enviada.'))
     } catch (err) { setError((err as Error).message) }
     finally { setBusy(false) }

@@ -5,13 +5,13 @@ export type Promotion = { id: string; name: string; description: string; discoun
 export type Settings = {
   name: string; title: string; subtitle: string; bookLabel: string; galleryLabel: string; about: string
   address: string; hours: string; whatsapp: string; instagram: string; footer: string; cover: string; logo: string; icon: string
-  colors: Record<string, string>; sections: string[]; cancelHours: number; cancelPolicy: string
+  colors: Record<string, string>; sections: string[]; sectionTitles: Record<string, string>; cancelHours: number; cancelPolicy: string
   deposit: { required: boolean; optional: boolean; kind: string; value: number; minutes: number; pix: string; instructions: string }
 }
 export type Catalog = { settings: Settings; services: Service[]; team: Professional[]; gallery: Gallery[]; promotions: Promotion[]; demo: boolean; recovery: boolean }
 export type Booking = {
   id: string; token?: string; date: string; time: string; status: string; serviceName: string; professionalName: string;
-  professional: string; name: string; phone?: string; notes?: string; reschedule?: string; proof?: string; photo?: string;
+  professional: string; service?: string; name: string; phone?: string; notes?: string; reschedule?: string; proof?: string; photo?: string;
   price: number; signal: number; paid: number; expires?: number; pix?: string; instructions?: string
 }
 export const labels: Record<string, string> = {
@@ -21,7 +21,17 @@ export const labels: Record<string, string> = {
 export const money = (amount: number) => new Intl.NumberFormat('pt-BR', {style:'currency',currency:'BRL'}).format(amount / 100)
 export const day = () => new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Sao_Paulo'}).format(new Date())
 export const displayDate = (value: string) => value.split('-').reverse().join('/')
-export const imageUrl = (path: string, thumb = false) => thumb && path.startsWith('/api/media/') ? path + '?thumb=true' : path
+export function imageUrl(path: string, thumb = false) {
+  if (!thumb) return path
+  if (path.startsWith('/api/media/')) return path + '?size=480'
+  if (/^\/images\/(hero|pink|gold)\.webp$/.test(path)) return path.replace('.webp', '-480.webp')
+  return path
+}
+export function coverVariants(path: string) {
+  if (path === '/images/hero.webp') return {small: '/images/hero-480.webp', medium: '/images/hero-960.webp'}
+  if (path.startsWith('/api/media/')) return {small: path + '?size=480', medium: path + '?size=960'}
+  return undefined
+}
 export const storage = {
   get<T>(key: string, fallback: T): T { try { return JSON.parse(localStorage.getItem(key) || 'null') ?? fallback } catch { return fallback } },
   set<T>(key: string, value: T) { try { localStorage.setItem(key, JSON.stringify(value)) } catch { /* storage unavailable */ } },

@@ -2,6 +2,7 @@ import io
 import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from threading import Barrier
 from uuid import uuid4
 
 import pytest
@@ -25,10 +26,23 @@ from backend.main import ZONE, app, change_entry, client, db, lookup, now
 
 
 @pytest.fixture(scope="module")
-def http():
-    with TestClient(app) as test:
-        yield test
+def seeded_database():
+    with TestClient(app):
+        yield {name: list(db[name].find()) for name in db.list_collection_names()}
     client.drop_database(db.name)
+
+
+@pytest.fixture
+def http(seeded_database):
+    test = TestClient(app)
+    try:
+        yield test
+    finally:
+        test.close()
+        for name in db.list_collection_names():
+            db[name].delete_many({})
+            if records := seeded_database.get(name):
+                db[name].insert_many(records)
 
 
 def admin_login(http):
@@ -159,3 +173,252 @@ def test_account_reauth_and_expense_idempotency(http):
     })
     assert response.status_code == 200
     assert http.get("/api/admin/settings").status_code == 401
+
+
+def competing(*jobs):
+    start = Barrier(len(jobs))
+    def run(job):
+        start.wait(timeout=10)
+        return job()
+    with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+        return list(pool.map(run, jobs))
+
+
+def move_path(booking):
+    return f"/api/admin/bookings/{booking['professional']}/{booking['date']}/{booking['id']}/move"
+
+
+def book(http, date, professional=0, time="09:00", **extra):
+    result = http.post("/api/bookings", json={**reservation(date, professional, time), **extra})
+    assert result.status_code == 201, result.text
+    return result.json()
+
+
+def test_move_preserves_link_payment_and_attachments(http):
+    admin_login(http)
+    config = http.get("/api/admin/settings").json()
+    config["deposit"].update(required=True, kind="fixed", value=1200)
+    assert http.put("/api/admin/settings", json=config).status_code == 200
+    source_day, target_day = future(6), future(10)
+    booking = book(http, source_day)
+    original = lookup(booking["token"])
+    private_url = "/api/bookings/" + booking["token"]
+    for kind in ("inspiration", "proof"):
+        response = http.post(private_url + "/" + kind, files={"file": ("sample.png", image(), "image/png")})
+        assert response.status_code == 200
+    before = lookup(booking["token"])
+    path = move_path(booking)
+    destination = {"date": target_day, "time": "10:00", "professional": "demo-professional-1"}
+    options = http.get(path, params={"target_date": target_day, "target_professional": destination["professional"]})
+    assert "10:00" in options.json() and "12:00" not in options.json()
+    moved = http.post(path, json=destination)
+    assert moved.status_code == 200, moved.text
+    assert http.post(path, json=destination).status_code == 404
+    visible = http.get(private_url).json()
+    assert (visible["id"], visible["date"], visible["professional"], visible["time"], visible["status"]) == (
+        booking["id"], target_day, destination["professional"], "10:00", "em_analise")
+    after = lookup(booking["token"])
+    for field in ("phone", "proof", "photo", "signal", "price", "token"):
+        assert before[field] == after[field]
+    assert db.calendars.count_documents({"entries.token": original["token"]}) == 1
+    assert http.get(move_path(moved.json()), params={
+        "target_date": target_day, "target_professional": destination["professional"]
+    }).status_code == 200
+    path = move_path(moved.json()).removesuffix("/move")
+    assert http.patch(path, json={"status": "confirmado"}).json()["paid"] == 1200
+    assert http.post(private_url + "/cancel").json()["status"] == "cancelado"
+    report = http.get("/api/admin/reports", params={"start": target_day, "end": target_day}).json()
+    assert report["signals"] == report["income"] == 1200
+    book(http, source_day)
+    book(http, target_day, 1, "10:00")
+
+
+def test_transfer_contends_with_booking(http):
+    admin_login(http)
+    source_day, target_day = future(3), future(8)
+    booking = book(http, source_day)
+    destination = {"date": target_day, "time": "09:15", "professional": "demo-professional-1"}
+    move, create = competing(
+        lambda: http.post(move_path(booking), json=destination),
+        lambda: http.post("/api/bookings", json=reservation(target_day, 1)),
+    )
+    assert (move.status_code, create.status_code) in {(200, 409), (409, 201)}, (move.text, create.text)
+    record = lookup(booking["token"])
+    assert record["date"] == (target_day if move.status_code == 200 else source_day)
+    assert db.calendars.count_documents({"entries.id": booking["id"]}) == 1
+
+
+def test_two_transfers_compete_for_destination_and_same_source(http):
+    admin_login(http)
+    first = book(http, future(3))
+    second = book(http, future(6))
+    destination = {"date": future(12), "time": "09:00", "professional": "demo-professional-1"}
+    one, two = competing(lambda: http.post(move_path(first), json=destination),
+                         lambda: http.post(move_path(second), json={**destination, "time": "09:15"}))
+    assert sorted([one.status_code, two.status_code]) == [200, 409], (one.text, two.text)
+    losing = first if one.status_code == 409 else second
+    assert lookup(losing["token"])["date"] == losing["date"]
+    options = [future(15), future(17)]
+    requests = [lambda day=day: http.post(move_path(losing), json={**destination, "date": day}) for day in options]
+    responses = competing(*requests)
+    assert sorted(response.status_code for response in responses) == [200, 404]
+    assert db.calendars.count_documents({"entries.id": losing["id"]}) == 1
+
+
+def test_cancellation_concurrent_with_transfer_leaves_no_live_reservation(http):
+    admin_login(http)
+    booking = book(http, future(3))
+    moved, cancelled = competing(
+        lambda: http.post(move_path(booking), json={"date": future(8), "professional": "demo-professional-1", "time": "09:00"}),
+        lambda: http.post("/api/bookings/" + booking["token"] + "/cancel"),
+    )
+    assert cancelled.status_code == 200, cancelled.text
+    assert moved.status_code in {200, 409}, moved.text
+    assert lookup(booking["token"])["status"] == "cancelado"
+    assert db.calendars.count_documents({"entries.id": booking["id"]}) == 1
+
+
+def test_optional_payment_concurrent_proofs_and_confirmation(http):
+    admin_login(http)
+    config = http.get("/api/admin/settings").json()
+    config["deposit"].update(optional=True, kind="fixed", value=800)
+    assert http.put("/api/admin/settings", json=config).status_code == 200
+    selected = book(http, future(), optionalSignal=True)
+    declined = book(http, future(), 1)
+    assert selected["signal"] == 800 and declined["signal"] == 0
+    proof = "/api/bookings/" + selected["token"] + "/proof"
+    def upload_proof():
+        return http.post(proof, files={"file": ("proof.png", image(), "image/png")})
+    assert sorted(result.status_code for result in competing(upload_proof, upload_proof)) == [200, 409]
+    assert db.fs.files.count_documents({"public": False}) == 1
+    path = move_path(selected).removesuffix("/move")
+    def confirm():
+        return http.patch(path, json={"status": "confirmado"})
+    assert sorted(result.status_code for result in competing(confirm, confirm)) == [200, 409]
+    assert lookup(selected["token"])["paid"] == 800
+
+
+def test_personalization_assets_and_legacy_defaults(http):
+    admin_login(http)
+    stored = http.get("/api/admin/settings").json()
+    db.config.replace_one({"_id": "settings"}, {
+        "_id": "settings", **{key: value for key, value in stored.items() if key != "sectionTitles"},
+        "colors": {key: value for key, value in stored["colors"].items() if key != "berry"},
+    }, upsert=True)
+    assert http.get("/api/public").json()["settings"]["colors"]["berry"] == stored["colors"]["berry"]
+    assert http.get("/api/public").json()["settings"]["sectionTitles"] == stored["sectionTitles"]
+    png = io.BytesIO()
+    Image.new("RGBA", (1300, 800), (120, 30, 90, 100)).save(png, "PNG")
+    media = http.post("/api/admin/media", files={"file": ("logo.png", png.getvalue(), "image/png")})
+    assert media.status_code == 201, media.text
+    url = media.json()["url"]
+    for path, maximum in [(url, 1300), (url + "?size=960", 960), (url + "?thumb=true", 480)]:
+        response = http.get(path)
+        asset = Image.open(io.BytesIO(response.content))
+        assert max(asset.size) == maximum and asset.mode == "RGBA"
+        assert "immutable" in response.headers["cache-control"]
+        assert http.get(path, headers={"If-None-Match": response.headers["etag"]}).status_code == 304
+    stored.update(name="Salão em revisão", title="Texto editado", cover=url, logo=url, icon=url,
+                  sections=["gallery", "services"], about="Apresentação atualizada")
+    stored["colors"]["berry"] = "#241421"
+    stored["sectionTitles"]["gallery"] = "Trabalhos selecionados"
+    assert http.put("/api/admin/settings", json=stored).status_code == 200
+    public = http.get("/api/public").json()["settings"]
+    assert public["sectionTitles"]["gallery"] == "Trabalhos selecionados"
+    assert public["sections"] == ["gallery", "services"] and public["colors"]["berry"] == "#241421"
+    assert [public[key] for key in ("cover", "logo", "icon")] == [url] * 3
+    for item in http.get("/manifest.webmanifest").json()["icons"]:
+        icon = Image.open(io.BytesIO(http.get(item["src"]).content))
+        size = int(item["sizes"].split("x")[0])
+        assert icon.size == (size, size)
+    restored = http.post("/api/admin/settings/reset").json()
+    assert restored["logo"] == "" and restored["sectionTitles"]["gallery"] != public["sectionTitles"]["gallery"]
+
+
+def test_admin_permissions_and_redacted_errors(http):
+    for route in ("settings", "catalog/clients", "reports?start=2026-01-01&end=2026-01-01",
+                  "bookings?start=2026-01-01&end=2026-01-01", "media/000000000000000000000000"):
+        assert http.get("/api/admin/" + route).status_code == 401
+    invalid = http.post("/api/bookings", json={**reservation(future()), "phone": "sensitive-identifier"})
+    assert invalid.status_code == 422 and "sensitive-identifier" not in invalid.text
+    denied = http.post("/api/admin/login", headers={"Sec-Fetch-Site": "cross-site"}, json={})
+    assert denied.status_code == 403
+    admin_login(http)
+    cookie = http.cookies.get("session")
+    assert not db.sessions.find_one({"_id": cookie})
+    assert http.post("/api/admin/logout").status_code == 200
+    http.cookies.set("session", cookie)
+    assert http.get("/api/admin/settings").status_code == 401
+
+
+def test_admin_catalog_workflow_reports_and_selective_cleanup(http):
+    admin_login(http)
+    target = future()
+    upload = http.post("/api/admin/media", files={"file": ("photo.png", image(), "image/png")})
+    photo = upload.json()["url"]
+    entities = {
+        "services": {"name": "Serviço novo", "category": "Unhas", "description": "Teste",
+                     "duration": 30, "price": 4400, "photo": photo},
+        "team": {"name": "Pessoa nova", "description": "Manicure", "photo": photo,
+                 "services": ["review-item"], "days": [0, 1, 2, 3, 4, 5]},
+        "clients": {"name": "Contato fictício", "phone": "00111111111", "notes": "Nota de teste"},
+        "gallery": {"name": "Imagem nova", "category": "Revisão", "photo": photo,
+                    "order": 10, "featured": True},
+        "promotions": {"name": "Desconto novo", "description": "Ilustrativo",
+                       "discount": 15, "until": target},
+        "expenses": {"name": "Custo novo", "amount": 1280, "date": target},
+    }
+    for kind, payload in entities.items():
+        url = f"/api/admin/catalog/{kind}/review-item"
+        assert http.put(url, json=payload).status_code == 200
+        assert any(row["id"] == "review-item" for row in http.get(f"/api/admin/catalog/{kind}").json())
+    manual = http.post("/api/admin/bookings", json={
+        **reservation(target), "professional": "review-item", "service": "review-item",
+        "name": "=formula", "phone": "00111111111",
+    })
+    assert manual.status_code == 201
+    dates = {"start": target, "end": target}
+    assert "'=formula" in http.get("/api/admin/clients.csv", params=dates).text
+    path = move_path(manual.json()).removesuffix("/move")
+    for status in ("confirmado", "concluido"):
+        assert http.patch(path, json={"status": status}).status_code == 200
+    assert "4400" in http.get("/api/admin/finance.csv", params={**dates, "professional": "review-item"}).text
+    assert "4400" not in http.get("/api/admin/finance.csv", params={**dates, "professional": "demo-professional-0"}).text
+    assert http.delete("/api/admin/catalog/gallery/review-item").status_code == 200
+    assert all(row["id"] != "review-item" for row in http.get("/api/public").json()["gallery"])
+    assert http.put("/api/admin/catalog/services/review-item", json={
+        **entities["services"], "active": False,
+    }).status_code == 200
+    assert all(row["id"] != "review-item" for row in http.get("/api/public").json()["services"])
+    db.clients.update_one({"_id": "real-control"}, {"$set": {"phone": "00999999999", "demo": False}}, upsert=True)
+    assert http.post("/api/admin/demo/cleanup", json={"confirmation": "LIMPAR DEMONSTRAÇÃO"}).status_code == 200
+    assert db.clients.find_one({"_id": "real-control"})
+    assert not db.clients.find_one({"_id": "review-item"})
+    assert http.get("/api/bookings/" + manual.json()["token"]).status_code == 404
+
+
+def test_account_recovery_single_use_and_login_throttle(http, monkeypatch):
+    from backend import main
+
+    assert http.post("/api/admin/recovery", json={"email": "admin@example.invalid"}).status_code == 404
+    monkeypatch.setattr(main, "DEMO", False)
+    monkeypatch.setenv("SMTP_HOST", "smtp.example.invalid")
+    monkeypatch.setenv("SMTP_FROM", "system@example.invalid")
+    monkeypatch.setenv("APP_ORIGIN", "https://app.example.invalid")
+    deliveries = []
+    monkeypatch.setattr(main, "send_recovery", lambda email, token: deliveries.append((email, token)))
+    admin_login(http)
+    assert http.post("/api/admin/recovery", json={"email": "other@example.invalid"}).json() == {"ok": True}
+    assert deliveries == []
+    assert http.post("/api/admin/recovery", json={"email": "admin@example.invalid"}).json() == {"ok": True}
+    email, token = deliveries.pop()
+    assert email == "admin@example.invalid" and not db.recoveries.find_one({"_id": token})
+    credentials = {"token": token, "password": "replacement-test-password"}
+    assert http.post("/api/admin/recovery/confirm", json=credentials).status_code == 200
+    assert http.post("/api/admin/recovery/confirm", json=credentials).status_code == 400
+    assert http.get("/api/admin/settings").status_code == 401
+    login = {"email": email, "password": credentials["password"]}
+    assert http.post("/api/admin/login", json=login).status_code == 200
+    for _ in range(12):
+        assert http.post("/api/admin/login", json={**login, "password": "wrong"}).status_code == 401
+    assert http.post("/api/admin/login", json=login).status_code == 429

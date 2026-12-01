@@ -9,6 +9,7 @@ import smtplib
 import ssl
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
+from datetime import date as CalendarDate
 from email.message import EmailMessage
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
@@ -19,12 +20,15 @@ from argon2.exceptions import VerificationError
 from bson import ObjectId
 from dotenv import load_dotenv
 from fastapi import BackgroundTasks, Cookie, Depends, FastAPI, File, HTTPException, Request, Response, UploadFile
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageOps, UnidentifiedImageError
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from pymongo import MongoClient, ReturnDocument
-from pymongo.errors import DuplicateKeyError, PyMongoError
+from pymongo.errors import ConnectionFailure, DuplicateKeyError, OperationFailure, PyMongoError
+from pymongo.read_concern import ReadConcern
+from pymongo.write_concern import WriteConcern
 
 from .defaults import DEFAULT, SERVICES
 
@@ -125,9 +129,11 @@ class Settings(Model):
     cover: Asset
     logo: Asset
     icon: Asset
-    colors: dict[Literal["nude", "bg", "rose", "gold", "ink", "white"],
+    colors: dict[Literal["nude", "bg", "rose", "gold", "ink", "white", "berry"],
                  Annotated[str, StringConstraints(pattern=r"^#[0-9a-fA-F]{6}$")]]
     sections: list[Literal["services", "gallery", "team", "promotions", "contact"]] = Field(max_length=5)
+    sectionTitles: dict[Literal["services", "gallery", "team", "promotions", "contact"], Name] = Field(
+        default_factory=lambda: DEFAULT["sectionTitles"].copy())
     cancelHours: int = Field(ge=0, le=720)
     cancelPolicy: str = Field(max_length=1500)
     deposit: Deposit
@@ -177,7 +183,9 @@ def digest(value):
 
 def settings():
     record = db.config.find_one({"_id": "settings"}, {"_id": 0}) or {}
-    return Settings.model_validate({**DEFAULT, **record}).model_dump(mode="json")
+    return Settings.model_validate({
+        **DEFAULT, **record, "colors": {**DEFAULT["colors"], **record.get("colors", {})},
+    }).model_dump(mode="json")
 
 
 @asynccontextmanager
@@ -190,6 +198,7 @@ async def lifespan(app):
     db.attempts.create_index("expiry", expireAfterSeconds=0)
     db.calendars.create_index([("date", 1), ("professional", 1)])
     db.calendars.create_index("entries.token")
+    db.calendars.create_index("entries.phone")
     db.clients.create_index("phone", unique=True)
     db.expenses.create_index([("date", 1), ("name", 1), ("amount", 1)], unique=True)
     email, password = os.getenv("ADMIN_EMAIL", ""), os.getenv("ADMIN_PASSWORD", "")
@@ -256,8 +265,16 @@ async def protect(request: Request, call_next):
     if request.method not in {"GET", "HEAD", "OPTIONS"}:
         origin = request.headers.get("origin")
         allowed = os.getenv("APP_ORIGIN")
-        if origin and origin != (allowed or f"{request.url.scheme}://{request.headers.get('host')}"):
-            return Response(status_code=403)
+        if (request.headers.get("sec-fetch-site") == "cross-site" or
+                (origin and origin != (allowed or f"{request.url.scheme}://{request.headers.get('host')}"))):
+            return Response(status_code=403, headers={"Cache-Control": "no-store"})
+        if request.headers.get("content-type", "").lower().startswith("multipart/form-data"):
+            length = request.headers.get("content-length", "")
+            if not length.isdecimal():
+                return Response(status_code=411, headers={"Cache-Control": "no-store"})
+            if len(length) > 9 or int(length) > 9 * 1024 * 1024:
+                return JSONResponse({"detail": "O limite da imagem é 8 MB."}, status_code=413,
+                                    headers={"Cache-Control": "no-store"})
     response = await call_next(request)
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -266,11 +283,21 @@ async def protect(request: Request, call_next):
         "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; "
         "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
     )
-    if path.startswith("/api/") or (DEMO and password and path != "/offline.html"):
+    public_media = path.startswith("/api/media/") and response.status_code in {200, 304}
+    if (DEMO and password and path != "/offline.html") or (path.startswith("/api/") and not public_media):
         response.headers["Cache-Control"] = "no-store"
+    elif path.startswith("/images/") and response.status_code in {200, 304}:
+        response.headers["Cache-Control"] = "public, max-age=3600"
     elif path.startswith("/assets/") and response.status_code == 200:
         response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
     return response
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(request, error):
+    safe_errors = [{"loc": item["loc"], "msg": item["msg"], "type": item["type"]}
+                   for item in error.errors()]
+    return JSONResponse({"detail": safe_errors}, status_code=422)
 
 
 @app.exception_handler(PyMongoError)
@@ -439,7 +466,8 @@ def read_settings():
 
 @app.put("/api/admin/settings", dependencies=[Depends(admin)])
 def save_settings(data: Settings):
-    if len(set(data.sections)) != len(data.sections) or set(data.colors) != set(DEFAULT["colors"]):
+    if (len(set(data.sections)) != len(data.sections) or set(data.sectionTitles) != set(DEFAULT["sectionTitles"])
+            or set(data.colors) - set(DEFAULT["colors"]) or set(DEFAULT["colors"]) - set(data.colors) - {"berry"}):
         raise HTTPException(422, "Revise as seções e as cores.")
     if data.deposit.kind == "percent" and data.deposit.value > 100:
         raise HTTPException(422, "O percentual deve ser de até 100%.")
@@ -451,12 +479,9 @@ def save_settings(data: Settings):
 
 @app.post("/api/admin/settings/reset", dependencies=[Depends(admin)])
 def reset_settings():
-    preserved = settings()
     visual = ("name", "title", "subtitle", "bookLabel", "galleryLabel", "about",
-              "footer", "cover", "logo", "icon", "colors", "sections")
-    db.config.replace_one({"_id": "settings"}, {
-        "_id": "settings", **preserved, **{key: DEFAULT[key] for key in visual},
-    }, upsert=True)
+              "footer", "cover", "logo", "icon", "colors", "sections", "sectionTitles")
+    db.config.update_one({"_id": "settings"}, {"$set": {key: DEFAULT[key] for key in visual}}, upsert=True)
     return settings()
 
 
@@ -519,10 +544,10 @@ def conflicts(entries, start, end):
                entry["start"] < end and start < entry["end"] for entry in entries)
 
 
-def entities(service, professional, day):
+def entities(service, professional, day, session=None):
     query = {"active": True, **({"demo": {"$ne": True}} if not DEMO else {})}
-    svc = db.services.find_one({"_id": service, **query})
-    pro = db.team.find_one({"_id": professional, **query, "services": service})
+    svc = db.services.find_one({"_id": service, **query}, session=session)
+    pro = db.team.find_one({"_id": professional, **query, "services": service}, session=session)
     if not svc or not pro:
         raise HTTPException(404, "Serviço ou profissional indisponível.")
     today = datetime.now(ZONE).date()
@@ -611,7 +636,8 @@ def present(entry):
 
 
 @app.post("/api/bookings", status_code=201)
-def submit_booking(data: Booking):
+def submit_booking(data: Booking, request: Request):
+    rate_limit(digest("booking:" + request.client.host), now(), 40)
     return create_booking(data)
 
 
@@ -641,11 +667,26 @@ def read_booking(token: str):
 def change_entry(record, transform):
     def change(entries):
         for index, entry in enumerate(entries):
-            if entry["id"] == record["id"]:
+            if entry["id"] == record["id"] and ("token" not in record or entry.get("token") == record["token"]):
                 entries[index] = transform(entry)
                 return entries, present(entries[index])
         raise HTTPException(404, "Reserva não encontrada.")
     return change_calendar(record["professional"], record["date"], change)
+
+
+def change_customer_booking(token, transform):
+    record = lookup(token)
+    for _ in range(3):
+        try:
+            return change_entry(record, transform)
+        except HTTPException as error:
+            if error.status_code != 404:
+                raise
+            updated = lookup(token)
+            if (updated["professional"], updated["date"]) == (record["professional"], record["date"]):
+                raise
+            record = updated
+    raise HTTPException(409, "A reserva mudou. Atualize a consulta e tente novamente.")
 
 
 class Reschedule(Model):
@@ -662,37 +703,51 @@ def customer_change(entry, update):
 
 @app.post("/api/bookings/{token}/cancel")
 def cancel(token: str):
-    return change_entry(lookup(token), lambda entry: customer_change(entry, {"status": "cancelado"}))
+    return change_customer_booking(token, lambda entry: customer_change(entry, {"status": "cancelado"}))
 
 
 @app.post("/api/bookings/{token}/reschedule")
 def reschedule(token: str, data: Reschedule):
-    return change_entry(lookup(token), lambda entry: customer_change(entry, {"reschedule": data.preference}))
+    return change_customer_booking(token, lambda entry: customer_change(entry, {"reschedule": data.preference}))
 
 
 def store_image(upload: UploadFile, public=False):
     content = upload.file.read(8 * 1024 * 1024 + 1)
     if len(content) > 8 * 1024 * 1024:
         raise HTTPException(413, "O limite da imagem é 8 MB.")
+
+    def encode(image, quality):
+        output = io.BytesIO()
+        image.save(output, "WEBP", quality=quality, method=4)
+        return output.getvalue()
+
+    derived = {}
     try:
-        with Image.open(io.BytesIO(content), formats=["PNG", "JPEG", "WEBP"]) as image:
-            if image.width * image.height > 15000000:
+        with Image.open(io.BytesIO(content), formats=["PNG", "JPEG", "WEBP"]) as original:
+            if original.width * original.height > 15000000:
                 raise HTTPException(413, "Resolução da imagem acima do limite.")
-            image = ImageOps.exif_transpose(image).convert("RGB")
+            if getattr(original, "is_animated", False):
+                raise HTTPException(422, "Envie uma imagem estática.")
+            mode = "RGBA" if "A" in original.getbands() or "transparency" in original.info else "RGB"
+            image = ImageOps.exif_transpose(original).convert(mode)
             image.thumbnail((1600, 1600))
-            output = io.BytesIO()
-            image.save(output, "WEBP", quality=82)
-            image.thumbnail((480, 480))
-            thumb = io.BytesIO()
-            image.save(thumb, "WEBP", quality=76)
+            full = encode(image, 82 if public else 88)
+            if public:
+                for label, size, quality in (("medium", 960, 79), ("thumbnail", 480, 76)):
+                    if max(image.size) > size:
+                        image.thumbnail((size, size))
+                        derived[label] = encode(image, quality)
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
         raise HTTPException(422, "Envie uma imagem JPEG, PNG ou WebP válida.") from None
-    thumb_id = files.put(thumb.getvalue(), public=True) if public else None
+
+    stored = {}
     try:
-        return files.put(output.getvalue(), public=public, thumbnail=thumb_id)
+        for label, variant in derived.items():
+            stored[label] = files.put(variant, public=True)
+        return files.put(full, public=public, **stored)
     except PyMongoError:
-        if thumb_id:
-            files.delete(thumb_id)
+        for item in stored.values():
+            files.delete(item)
         raise
 
 
@@ -702,15 +757,20 @@ def upload_public(file: UploadFile = File()):
 
 
 @app.get("/api/media/{item}")
-def media(item: str, thumb: bool = False):
+def media(item: str, request: Request, thumb: bool = False, size: Literal["480", "960"] | None = None):
     if not ObjectId.is_valid(item):
         raise HTTPException(404)
     image = files.find_one({"_id": ObjectId(item), "public": True})
     if not image:
         raise HTTPException(404)
-    if thumb and image.thumbnail:
-        image = files.get(image.thumbnail)
-    return Response(image.read(), media_type="image/webp")
+    variant = "thumbnail" if thumb or size == "480" else "medium" if size == "960" else None
+    if variant and (variant_id := getattr(image, variant, None)):
+        image = files.get(variant_id)
+    tag = f'"{image._id}"'
+    headers = {"ETag": tag, "Cache-Control": "public, max-age=31536000, immutable"}
+    if tag in [part.strip() for part in request.headers.get("if-none-match", "").split(",")]:
+        return Response(status_code=304, headers=headers)
+    return Response(image.read(), media_type="image/webp", headers=headers)
 
 
 @app.get("/api/admin/media/{item}", dependencies=[Depends(admin)])
@@ -725,7 +785,7 @@ def private_media(item: str):
 
 @app.post("/api/bookings/{token}/{kind}")
 def upload_booking(token: str, kind: Literal["inspiration", "proof"], file: UploadFile = File()):
-    record = lookup(token)
+    lookup(token)
     item = store_image(file)
     def attach(entry):
         if kind == "proof" and entry["status"] == "aguardando_sinal":
@@ -734,7 +794,7 @@ def upload_booking(token: str, kind: Literal["inspiration", "proof"], file: Uplo
             return {**entry, "photo": str(item)}
         raise HTTPException(409, "Esta reserva não aceita o envio.")
     try:
-        return change_entry(record, attach)
+        return change_customer_booking(token, attach)
     except HTTPException:
         files.delete(item)
         raise
@@ -762,26 +822,97 @@ def add_block(data: Block):
 
 class Move(Model):
     time: Clock
+    date: CalendarDate | None = None
+    professional: IDENT | None = None
+
+
+MOVABLE = {"pendente", "confirmado", "aguardando_sinal", "em_analise"}
+
+
+def movable_entry(entries, item):
+    for entry in active_entries(entries):
+        if entry["id"] == item and (DEMO or not entry["demo"]):
+            if entry["status"] not in MOVABLE or not entry.get("service"):
+                raise HTTPException(409, "A reserva não pode ser reagendada neste estado.")
+            return entry
+    raise HTTPException(404, "Reserva não encontrada nesta agenda. Atualize a lista.")
+
+
+def move_options(entry, entries, professional, day, session=None):
+    service, person = entities(entry["service"], professional, day, session=session)
+    occupied = [other for other in active_entries(entries) if other["id"] != entry["id"]]
+    return [(start, end) for start, end in candidates(day, service, person)
+            if not conflicts(occupied, start, end)], person
+
+
+@app.get("/api/admin/bookings/{professional}/{day}/{item}/move", dependencies=[Depends(admin)])
+def move_slots(professional: IDENT, day: date, item: IDENT, target_date: date, target_professional: IDENT):
+    source_key = calendar_key(professional, day)
+    target_key = calendar_key(target_professional, target_date)
+    source = db.calendars.find_one({"_id": source_key})
+    entry = movable_entry(source["entries"] if source else [], item)
+    target = source if source_key == target_key else db.calendars.find_one({"_id": target_key})
+    options, _ = move_options(entry, target["entries"] if target else [], target_professional, target_date)
+    return [clock(start) for start, _ in options]
 
 
 @app.post("/api/admin/bookings/{professional}/{day}/{item}/move", dependencies=[Depends(admin)])
 def move_booking(professional: IDENT, day: date, item: IDENT, data: Move):
-    def move(entries):
-        for index, entry in enumerate(entries):
-            if entry["id"] != item:
-                continue
-            if entry["status"] not in {"pendente", "confirmado"} or (entry["demo"] and not DEMO):
-                raise HTTPException(409, "A reserva não pode ser reagendada neste estado.")
-            svc, pro = entities(entry["service"], professional, day)
-            remaining = entries[:index] + entries[index + 1:]
-            span = next((pair for pair in candidates(day, svc, pro) if clock(pair[0]) == data.time), None)
-            if not span or conflicts(remaining, *span):
-                raise HTTPException(409, "Horário indisponível.")
-            updated = {**entry, "time": data.time, "start": span[0], "end": span[1], "reschedule": ""}
-            entries[index] = updated
-            return entries, present(updated)
-        raise HTTPException(404, "Reserva não encontrada.")
-    return change_calendar(professional, day.isoformat(), move)
+    target_day = data.date or day
+    target_person = data.professional or professional
+    source_key = calendar_key(professional, day)
+    target_key = calendar_key(target_person, target_day)
+
+    def relocate(entry, destination, session=None):
+        options, person = move_options(entry, destination, target_person, target_day, session)
+        span = next((pair for pair in options if clock(pair[0]) == data.time), None)
+        if not span:
+            raise HTTPException(409, "Horário indisponível. Consulte novamente.")
+        updated = {**entry, "date": target_day.isoformat(), "professional": target_person,
+                   "professionalName": person["name"], "time": data.time,
+                   "start": span[0], "end": span[1], "reschedule": ""}
+        if updated["status"] == "aguardando_sinal":
+            updated["expires"] = min(updated["expires"], starts(updated["date"], data.time).timestamp())
+        return updated
+
+    if source_key == target_key:
+        def move(entries):
+            updated = relocate(movable_entry(entries, item), entries)
+            return [updated if entry["id"] == item else entry for entry in entries], present(updated)
+        return change_calendar(professional, day.isoformat(), move)
+
+    # Pre-create the destination document so competing first writes use the same
+    # calendar version. The reservation itself moves only inside the transaction.
+    try:
+        db.calendars.update_one({"_id": target_key}, {"$setOnInsert": {
+            "date": target_day.isoformat(), "professional": target_person, "entries": [], "version": 0,
+        }}, upsert=True)
+    except DuplicateKeyError:
+        pass
+
+    def transfer(session):
+        source = db.calendars.find_one({"_id": source_key}, session=session)
+        entry = movable_entry(source["entries"] if source else [], item)
+        target = db.calendars.find_one({"_id": target_key}, session=session)
+        source_entries = active_entries(source["entries"])
+        target_entries = active_entries(target["entries"])
+        updated = relocate(entry, target_entries, session)
+        for key, entries in (
+            (source_key, [row for row in source_entries if row["id"] != item]),
+            (target_key, [*target_entries, updated]),
+        ):
+            db.calendars.update_one({"_id": key}, {"$set": {"entries": entries}, "$inc": {"version": 1}},
+                                    session=session)
+        return present(updated)
+
+    try:
+        with client.start_session() as session:
+            return session.with_transaction(transfer, read_concern=ReadConcern("snapshot"),
+                                            write_concern=WriteConcern("majority"))
+    except (OperationFailure, ConnectionFailure) as error:
+        if getattr(error, "code", None) == 20:
+            raise HTTPException(503, "Reagendar entre agendas requer MongoDB Atlas ou um replica set.") from None
+        raise
 
 
 class Status(Model):
@@ -819,7 +950,7 @@ def bookings(start, end, professional=None):
     query = {"date": period(start, end)}
     if professional:
         query["professional"] = professional
-    rows = [{key: value for key, value in entry.items() if key != "token"}
+    rows = [{key: value for key, value in entry.items() if key not in {"token", "pix", "instructions"}}
             for record in db.calendars.find(query).sort("date", 1) for entry in active_entries(record["entries"])
             if DEMO or not entry["demo"]]
     return sorted(rows, key=lambda row: (row["date"], row["start"]))
@@ -873,8 +1004,8 @@ def csv_response(name, rows):
 
 
 @app.get("/api/admin/finance.csv", dependencies=[Depends(admin)])
-def finance_export(start: date, end: date):
-    result = reports(start, end)
+def finance_export(start: date, end: date, professional: IDENT | None = None):
+    result = reports(start, end, professional)
     return csv_response("financeiro", [["Data", "Receita em centavos"], *result["byDay"].items(),
                                         ["Despesas", result["expenses"]], ["Lucro", result["profit"]]])
 
@@ -889,7 +1020,9 @@ def client_export(start: date, end: date):
 
 @app.delete("/api/admin/clients/{phone}", dependencies=[Depends(admin)])
 def delete_client(phone: Annotated[str, StringConstraints(pattern=r"^\d{10,15}$")]):
-    for record in db.calendars.find({"entries.phone": phone}):
+    match = {"phone": phone, **({"demo": {"$ne": True}} if not DEMO else {})}
+    query = {"entries": {"$elemMatch": match}}
+    while (record := db.calendars.find_one(query)) is not None:
         def anonymize(entries):
             output, assets = [], []
             for entry in entries:
@@ -913,7 +1046,7 @@ class Cleanup(Model):
 
 @app.post("/api/admin/demo/cleanup", dependencies=[Depends(admin)])
 def cleanup_demo(data: Cleanup):
-    for record in db.calendars.find({"entries.demo": True}):
+    while (record := db.calendars.find_one({"entries.demo": True})) is not None:
         def remove_demo(entries):
             assets = [entry.get(key) for entry in entries if entry["demo"] for key in ("photo", "proof")]
             return [entry for entry in entries if not entry["demo"]], assets

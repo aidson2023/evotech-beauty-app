@@ -4,7 +4,7 @@ Demonstração comercial não oficial e sem aprovação do estabelecimento. O ca
 
 ## Executar localmente
 
-Requisitos: Node.js 24, Python 3.12 e MongoDB 8, ou Docker com Compose.
+Requisitos: Node.js 24, Python 3.12 e MongoDB 8 em replica set, ou Docker com Compose.
 
 1. Copie `.env.example` para `.env`. Preencha `ADMIN_EMAIL` com um endereço de teste e gere uma senha com pelo menos 14 caracteres. Para a avaliação local, use `APP_ENV=development`.
 2. Com Docker, rode `docker compose up --build`. A aplicação fica em http://127.0.0.1:3000 e o MongoDB usa um volume independente. Fora do Docker, inicie o MongoDB no endereço configurado e rode `./scripts/install.sh` e `./scripts/start.sh`.
@@ -19,14 +19,18 @@ O navegador usa BRL e o calendário usa o fuso America/Sao_Paulo. O preço e os 
 | --- | --- | --- |
 | Início | [Captura](docs/capturas/inicio-desktop.jpg) | [Captura](docs/capturas/inicio-mobile.jpg) |
 | Agenda | [Captura](docs/capturas/agenda-desktop.jpg) | [Captura](docs/capturas/agenda-mobile.jpg) |
+| Galeria | [Captura](docs/capturas/galeria-desktop.jpg) | [Captura](docs/capturas/galeria-mobile.jpg) |
+| Perfil | [Captura](docs/capturas/perfil-desktop.jpg) | [Captura](docs/capturas/perfil-mobile.jpg) |
+| Reagendamento administrativo | [Captura](docs/capturas/reagendamento-desktop.jpg) | [Captura](docs/capturas/reagendamento-mobile.jpg) |
+| Personalização | [Captura](docs/capturas/personalizacao-desktop.jpg) | [Captura](docs/capturas/personalizacao-mobile.jpg) |
 | Painel | [Captura](docs/capturas/painel-desktop.jpg) | [Captura](docs/capturas/painel-mobile.jpg) |
 
 - **Área pública** — página inicial com portfólio ilustrativo, filtros de catálogo e galeria, profissionais, promoções, favoritos locais e orientação de instalação.
 - **Reserva** — quatro etapas, horários individuais, intervalos, bloqueios, confirmação online, foto opcional e link privado. Estado, cancelamento e solicitação de reagendamento são consultados pelo link.
 - **Sinal** — obrigatório ou oferecido como opcional, valor fixo ou percentual, prazo, envio de comprovante e aprovação manual. A demo suprime chaves Pix e links externos de contato. O vencimento libera imediatamente a faixa na próxima leitura ou escrita. Enquanto um comprovante aguarda revisão, o horário fica ocupado.
-- **Administração** — visão geral, filtros por data e profissional, períodos diário/semanal/mensal em lista, agendamento manual, cadastro de clientes, serviços, equipe, promoções e galeria, relatórios CSV e regras de visualização. O reagendamento administrativo pela interface altera o horário no mesmo dia e preserva o link.
-- **Personalização** — dados gerais, marca, logo, ícone, capa, textos principais, botões, paleta, contatos, regras e ordem/visibilidade das seções, com prévia da identidade em edição. O restauro visual mantém o conteúdo operacional e os registros.
-- **Persistência** — MongoDB para registros, sessões, históricos e controle atômico da agenda por profissional e dia. GridFS armazena imagens WebP e miniaturas. Receitas de reservas são derivadas dos estados para evitar contagem dupla. A exclusão de dados de cliente anonimiza o histórico e remove os anexos associados.
+- **Administração** — visão geral, filtros por data e profissional, períodos diário/semanal/mensal em lista, agendamento manual, cadastro de clientes, serviços, equipe, promoções e galeria, relatórios CSV e regras de visualização. O reagendamento administrativo consulta horários da profissional e data escolhidas e transfere a reserva em uma transação. O link, o sinal e os anexos são preservados. O perfil da cliente continua aceitando pedidos de reagendamento.
+- **Personalização** — dados gerais, marca, logo, ícone, capa, textos principais, títulos das seções, botões, paleta, contatos, regras e ordem/visibilidade das seções, com prévia da identidade em edição. O restauro visual mantém o conteúdo operacional e os registros.
+- **Persistência** — MongoDB para registros, sessões, históricos e controle atômico da agenda por profissional e dia. GridFS armazena WebP com versões de 480 e 960 pixels para fotos públicas maiores. O navegador reutiliza as versões públicas por URL e mantém comprovantes e fotos privadas fora do cache. Receitas de reservas são derivadas dos estados para evitar contagem dupla. A exclusão de dados de cliente anonimiza o histórico e remove os anexos associados.
 - **PWA** — manifesto standalone, ícones PNG, instalabilidade quando oferecida pelo navegador, fallback offline e cache de recursos compilados. APIs e documentos de reserva não entram no cache offline. Se o dispositivo for compartilhado, limpe os dados do site para remover os links privados salvos no perfil local.
 
 ## Render e MongoDB Atlas
@@ -44,17 +48,19 @@ Para a transição autorizada, interrompa o uso da demo, limpe os dados fictíci
 ## Verificação
 
 ```sh
-TEST_MONGO_URL=mongodb://127.0.0.1:27017 .venv/bin/python -m pytest -q
+TEST_MONGO_URL='mongodb://127.0.0.1:27017/?directConnection=true&replicaSet=rs0' .venv/bin/python -m pytest -q
 npm run build --prefix frontend
 docker compose config
 docker build -t evotech-beauty:review .
 ```
 
+O Compose inicializa um replica set local de um nó no volume existente. Em um servidor MongoDB independente já configurado, habilite e inicialize o replica set antes de transferir reservas entre agendas.
+
 Os testes de integração criam um banco descartável com nome aleatório. A conexão precisa ter permissão para criar e remover esse banco. Nunca aponte o comando para um ambiente de clientes.
 
 ## Limitações para a revisão
 
-- Para mover uma reserva para outro dia ou outra profissional, a administração precisa combinar a alteração com a cliente e registrar uma nova reserva. A definição simultânea de folga/feriado para várias agendas exige criar o bloqueio em cada agenda.
+- A definição simultânea de folga/feriado para várias agendas exige criar o bloqueio em cada agenda.
 - O painel calcula faturamento pela data do atendimento e considera o valor integral ao concluir o serviço. Um sinal já aprovado continua contabilizado após cancelamento. Estorno e conciliação bancária precisam de tratamento externo. Promoções publicadas são informativas.
 - O histórico exportável é baseado nas reservas do período. A limpeza demonstrativa remove cadastros e anexos privados vinculados, mas não coleta arquivos públicos órfãos nem redefine personalizações.
 - A prévia de personalização cobre a identidade da página inicial. O manifesto é dinâmico, mas o ícone de um PWA já instalado pode demorar a atualizar conforme o navegador.

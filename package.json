@@ -1,0 +1,5 @@
+{
+  "name": "evotech-beauty-preview",
+  "private": true,
+  "scripts": {"dev": "./scripts/preview.sh"}
+}

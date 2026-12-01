@@ -1,2 +1,61 @@
-# evotech-beauty-app
-Aplicativo personalizável de agendamento e gestão para estabelecimentos de beleza.
+# Esmalteria Josy Charrine | EvoTech
+
+Demonstração comercial não oficial e sem aprovação do estabelecimento. O catálogo, os preços, a equipe, as reservas e os valores semeados são exemplos fictícios. As imagens editoriais de unhas foram geradas para esta demonstração. A marca visual é ilustrativa. Use somente dados fictícios durante a avaliação.
+
+## Executar localmente
+
+Requisitos: Node.js 24, Python 3.12 e MongoDB 8, ou Docker com Compose.
+
+1. Copie `.env.example` para `.env`. Preencha `ADMIN_EMAIL` com um endereço de teste e gere uma senha com pelo menos 14 caracteres. Para a avaliação local, use `APP_ENV=development`.
+2. Com Docker, rode `docker compose up --build`. A aplicação fica em http://127.0.0.1:3000 e o MongoDB usa um volume independente. Fora do Docker, inicie o MongoDB no endereço configurado e rode `./scripts/install.sh` e `./scripts/start.sh`.
+3. Acesse a página inicial ou o painel em http://127.0.0.1:3000/#/admin. As credenciais de inicialização somente criam a conta se ela ainda não existir.
+4. Para revisão com alterações em tempo real, mantenha a API na porta 3000 e rode `npm run dev --prefix frontend`. Para usar o build completo em um ambiente de prévia, rode `npm run build --prefix frontend` e `npm run dev` na raiz. O comando de prévia escuta em todas as interfaces. Use somente um portal com autenticação ou preencha `DEMO_ACCESS_PASSWORD`.
+
+O navegador usa BRL e o calendário usa o fuso America/Sao_Paulo. O preço e os valores financeiros são persistidos como centavos inteiros. O manifesto e os ícones são servidos pela mesma origem do aplicativo.
+
+## Revisão
+
+| Tela | Desktop | Mobile |
+| --- | --- | --- |
+| Início | [Captura](docs/capturas/inicio-desktop.jpg) | [Captura](docs/capturas/inicio-mobile.jpg) |
+| Agenda | [Captura](docs/capturas/agenda-desktop.jpg) | [Captura](docs/capturas/agenda-mobile.jpg) |
+| Painel | [Captura](docs/capturas/painel-desktop.jpg) | [Captura](docs/capturas/painel-mobile.jpg) |
+
+- **Área pública** — página inicial com portfólio ilustrativo, filtros de catálogo e galeria, profissionais, promoções, favoritos locais e orientação de instalação.
+- **Reserva** — quatro etapas, horários individuais, intervalos, bloqueios, confirmação online, foto opcional e link privado. Estado, cancelamento e solicitação de reagendamento são consultados pelo link.
+- **Sinal** — obrigatório ou oferecido como opcional, valor fixo ou percentual, prazo, envio de comprovante e aprovação manual. A demo suprime chaves Pix e links externos de contato. O vencimento libera imediatamente a faixa na próxima leitura ou escrita. Enquanto um comprovante aguarda revisão, o horário fica ocupado.
+- **Administração** — visão geral, filtros por data e profissional, períodos diário/semanal/mensal em lista, agendamento manual, cadastro de clientes, serviços, equipe, promoções e galeria, relatórios CSV e regras de visualização. O reagendamento administrativo pela interface altera o horário no mesmo dia e preserva o link.
+- **Personalização** — dados gerais, marca, logo, ícone, capa, textos principais, botões, paleta, contatos, regras e ordem/visibilidade das seções, com prévia da identidade em edição. O restauro visual mantém o conteúdo operacional e os registros.
+- **Persistência** — MongoDB para registros, sessões, históricos e controle atômico da agenda por profissional e dia. GridFS armazena imagens WebP e miniaturas. Receitas de reservas são derivadas dos estados para evitar contagem dupla. A exclusão de dados de cliente anonimiza o histórico e remove os anexos associados.
+- **PWA** — manifesto standalone, ícones PNG, instalabilidade quando oferecida pelo navegador, fallback offline e cache de recursos compilados. APIs e documentos de reserva não entram no cache offline. Se o dispositivo for compartilhado, limpe os dados do site para remover os links privados salvos no perfil local.
+
+## Render e MongoDB Atlas
+
+Crie um projeto/banco e um usuário do Atlas exclusivos da instalação. Dê ao usuário permissão de leitura e escrita apenas nesse banco e configure a lista de rede com os IPs de saída aplicáveis ao serviço Render. Configure `MONGO_URL` com a URI TLS do Atlas e `DB_NAME` com o nome do banco. Variáveis secretas devem ser inseridas no painel da hospedagem.
+
+O Blueprint `render.yaml` usa Docker e plano gratuito. Configure `APP_ORIGIN` com a origem HTTPS exata, sem barra final. Preencha `ADMIN_EMAIL` e `ADMIN_PASSWORD`. Para proteger a demo hospedada, defina `DEMO_ACCESS_PASSWORD` com pelo menos 16 caracteres. A autenticação HTTP da apresentação usa o usuário `evotech`; a sessão administrativa é separada. `/health` verifica a conexão do banco. Após iniciar, confira login, envio de imagem, manifesto, reserva de teste e expiração.
+
+O Render gratuito pode suspender o serviço por inatividade e levar tempo para atender a primeira requisição. O plano gratuito tem cotas, filesystem efêmero e restrições de rede. Verifique as cotas atuais do Render e do Atlas antes de uma apresentação. Os uploads ficam no GridFS e consomem a cota do Atlas. O aplicativo não gera tráfego para manter o serviço ativo.
+
+Recuperação por e-mail é opcional. Fora da demo, configure `SMTP_HOST`, `SMTP_PORT` (padrão 465, TLS implícito), `SMTP_FROM`, `SMTP_USER` e `SMTP_PASSWORD`, se necessário. A recuperação também depende de `APP_ORIGIN`. Confirme se a hospedagem permite tráfego SMTP na porta configurada. Os links são de uso único por versão da conta, expiram em 20 minutos e invalidam sessões anteriores após a troca de senha.
+
+Para a transição autorizada, interrompa o uso da demo, limpe os dados fictícios em **Conta → Limpar dados fictícios** e reinicie com `SEED_DEMO_DATA=false`. Prefira um banco novo para cada instalação real. Configure a comunicação, agenda, preços, políticas e identidade aprovados antes de receber clientes. O controle de sessão usa tokens aleatórios opacos com hash no banco, dispensando um segredo JWT. GridFS é o backend de armazenamento.
+
+## Verificação
+
+```sh
+TEST_MONGO_URL=mongodb://127.0.0.1:27017 .venv/bin/python -m pytest -q
+npm run build --prefix frontend
+docker compose config
+docker build -t evotech-beauty:review .
+```
+
+Os testes de integração criam um banco descartável com nome aleatório. A conexão precisa ter permissão para criar e remover esse banco. Nunca aponte o comando para um ambiente de clientes.
+
+## Limitações para a revisão
+
+- Para mover uma reserva para outro dia ou outra profissional, a administração precisa combinar a alteração com a cliente e registrar uma nova reserva. A definição simultânea de folga/feriado para várias agendas exige criar o bloqueio em cada agenda.
+- O painel calcula faturamento pela data do atendimento e considera o valor integral ao concluir o serviço. Um sinal já aprovado continua contabilizado após cancelamento. Estorno e conciliação bancária precisam de tratamento externo. Promoções publicadas são informativas.
+- O histórico exportável é baseado nas reservas do período. A limpeza demonstrativa remove cadastros e anexos privados vinculados, mas não coleta arquivos públicos órfãos nem redefine personalizações.
+- A prévia de personalização cobre a identidade da página inicial. O manifesto é dinâmico, mas o ícone de um PWA já instalado pode demorar a atualizar conforme o navegador.
+- Testar instalação em aparelhos reais Android e iOS, SMTP com um provedor autorizado e a configuração de uma instância Render/Atlas antes de uma liberação comercial.

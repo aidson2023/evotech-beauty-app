@@ -78,6 +78,11 @@ img { display:block; max-width:100%; object-fit:cover }
 .gallery-tile { position:relative; border-radius:15px; overflow:hidden; background:var(--white); border:1px solid var(--line) }
 .gallery-open { display:block; width:100%; border:0; background:transparent; text-align:left; color:var(--ink); padding:0 }
 .gallery-open img { width:100%; aspect-ratio:1.35 }
+.gallery-open img[src^="/images/josy-unhas-"] {
+ aspect-ratio:3 / 4;
+ object-fit:contain;
+ background:var(--bg);
+}
 .gallery-open span { display:block; padding:13px 15px; font-weight:650 }
 .heart { position:absolute; right:10px; top:10px; display:grid; place-items:center; width:40px; height:40px; color:var(--berry); background:var(--white); border:1px solid var(--line); border-radius:50% }
 .team-grid,.profile-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px }

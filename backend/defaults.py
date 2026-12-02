@@ -1,3 +1,29 @@
+JOSY_COPY = {
+    "title": "Unhas sofisticadas e duráveis.",
+    "subtitle": "Especialista em Fibra de Vidro.",
+    "about": "Josy Charrine é nail designer e especialista em Fibra de Vidro.",
+    "address": "Ipiranga, Valparaíso de Goiás",
+}
+
+JOSY_CONTACT = {
+    "whatsapp": "5561993612172",
+    "whatsappMessage": "Olá, Josy! Conheci seu aplicativo e gostaria de saber mais sobre seus serviços e horários disponíveis.",
+    "instagram": "josy_charrine_nails",
+}
+
+DEMO_GALLERY = (
+    ("Bordô clássico", "/images/hero.webp"),
+    ("Rosa delicado", "/images/pink.webp"),
+    ("Detalhes dourados", "/images/gold.webp"),
+)
+
+JOSY_GALLERY = (
+    ("Preto com animal print", "/images/josy-unhas-04.jpg"),
+    ("Francesinha rosa", "/images/josy-unhas-03.jpg"),
+    ("Francesinha branca com detalhe dourado", "/images/josy-unhas-02.jpg"),
+    ("Francesinha vermelha com detalhe cintilante", "/images/josy-unhas-01.png"),
+)
+
 DEFAULT = {
     "name": "Josy Charrine",
     "title": "Realce sua beleza em cada detalhe.",

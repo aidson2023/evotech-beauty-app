@@ -1,6 +1,6 @@
 # Esmalteria Josy Charrine | EvoTech
 
-Demonstração comercial não oficial e sem aprovação do estabelecimento. O catálogo, os preços, a equipe, as reservas e os valores semeados são exemplos fictícios. As imagens editoriais de unhas foram geradas para esta demonstração. A marca visual é ilustrativa. Use somente dados fictícios durante a avaliação.
+Demonstração comercial não oficial e sem aprovação do estabelecimento. O catálogo, os preços, a equipe, as reservas e os valores semeados são exemplos fictícios. A galeria pública da Josy usa fotos fornecidas de seus trabalhos. A capa é ilustrativa. A marca visual é ilustrativa. Use somente dados fictícios durante a avaliação.
 
 ## Executar localmente
 
@@ -25,9 +25,9 @@ O navegador usa BRL e o calendário usa o fuso America/Sao_Paulo. O preço e os 
 | Personalização | [Captura](docs/capturas/personalizacao-desktop.jpg) | [Captura](docs/capturas/personalizacao-mobile.jpg) |
 | Painel | [Captura](docs/capturas/painel-desktop.jpg) | [Captura](docs/capturas/painel-mobile.jpg) |
 
-- **Área pública** — página inicial com portfólio ilustrativo, filtros de catálogo e galeria, profissionais, promoções, favoritos locais e orientação de instalação.
+- **Área pública** — página inicial com portfólio da Josy, filtros de catálogo e galeria, profissionais, promoções, favoritos locais e orientação de instalação.
 - **Reserva** — quatro etapas, horários individuais, intervalos, bloqueios, confirmação online, foto opcional e link privado. Estado, cancelamento e solicitação de reagendamento são consultados pelo link.
-- **Sinal** — obrigatório ou oferecido como opcional, valor fixo ou percentual, prazo, envio de comprovante e aprovação manual. A demo suprime chaves Pix e links externos de contato. O vencimento libera imediatamente a faixa na próxima leitura ou escrita. Enquanto um comprovante aguarda revisão, o horário fica ocupado.
+- **Sinal** — obrigatório ou oferecido como opcional, valor fixo ou percentual, prazo, envio de comprovante e aprovação manual. A demo suprime chaves Pix e exibe os canais oficiais de contato da Josy. O vencimento libera imediatamente a faixa na próxima leitura ou escrita. Enquanto um comprovante aguarda revisão, o horário fica ocupado.
 - **Administração** — visão geral, filtros por data e profissional, períodos diário/semanal/mensal em lista, agendamento manual, cadastro de clientes, serviços, equipe, promoções e galeria, relatórios CSV e regras de visualização. O reagendamento administrativo consulta horários da profissional e data escolhidas e transfere a reserva em uma transação. O link, o sinal e os anexos são preservados. O perfil da cliente continua aceitando pedidos de reagendamento.
 - **Personalização** — dados gerais, marca, logo, ícone, capa, textos principais, títulos das seções, botões, paleta, contatos, regras e ordem/visibilidade das seções, com prévia da identidade em edição. O restauro visual mantém o conteúdo operacional e os registros.
 - **Persistência** — MongoDB para registros, sessões, históricos e controle atômico da agenda por profissional e dia. GridFS armazena WebP com versões de 480 e 960 pixels para fotos públicas maiores. O navegador reutiliza as versões públicas por URL e mantém comprovantes e fotos privadas fora do cache. Receitas de reservas são derivadas dos estados para evitar contagem dupla. A exclusão de dados de cliente anonimiza o histórico e remove os anexos associados.
@@ -43,7 +43,7 @@ O Blueprint `render.yaml` usa Docker e plano gratuito. Configure `APP_ORIGIN` co
 
 - Com `SEED_DEMO_DATA=true` e `DEMO_PUBLIC_ACCESS=true`, a URL abre diretamente na página inicial e não pede usuário ou senha de demonstração, mesmo que `DEMO_ACCESS_PASSWORD` ainda esteja configurada. O painel em `/#/admin` mantém o login por e-mail e senha.
 - Para uma demonstração privada, defina `DEMO_PUBLIC_ACCESS=false` e, em produção, configure `DEMO_ACCESS_PASSWORD` com pelo menos 16 caracteres. A autenticação HTTP da demonstração privada usa o usuário `evotech` e é separada do login do painel. Se omitida, `DEMO_PUBLIC_ACCESS` equivale a `false`.
-- A demonstração pública exibe o catálogo marcado como fictício e só aceita reservas simuladas. Chaves Pix e contatos reais são omitidos. Consultar uma reserva exige o link privado, e a leitura dos comprovantes exige sessão administrativa.
+- A demonstração pública exibe o catálogo marcado como fictício e só aceita reservas simuladas. Chaves Pix são omitidas. Os links da Josy abrem seus canais oficiais de WhatsApp e Instagram. Consultar uma reserva exige o link privado, e a leitura dos comprovantes exige sessão administrativa.
 - Ambos os modos de demonstração enviam `X-Robots-Tag: noindex, nofollow`. O arquivo `robots.txt` bloqueia o rastreamento da API administrativa e permite que rastreadores leiam a diretiva de desindexação na página inicial.
 - A variável só afeta o modo demonstração e não exige migração. Use um banco dedicado à demo e publique apenas imagens e conteúdo fictícios ou aprovados.
 

@@ -8,7 +8,8 @@ export type Settings = {
   colors: Record<string, string>; sections: string[]; sectionTitles: Record<string, string>; cancelHours: number; cancelPolicy: string
   deposit: { required: boolean; optional: boolean; kind: string; value: number; minutes: number; pix: string; instructions: string }
 }
-export type Catalog = { settings: Settings; services: Service[]; team: Professional[]; gallery: Gallery[]; promotions: Promotion[]; demo: boolean; recovery: boolean }
+type PublicSettings = Settings & { profession?: string; whatsappMessage?: string }
+export type Catalog = { settings: PublicSettings; services: Service[]; team: Professional[]; gallery: Gallery[]; promotions: Promotion[]; demo: boolean; recovery: boolean }
 export type Booking = {
   id: string; token?: string; date: string; time: string; status: string; serviceName: string; professionalName: string;
   professional: string; service?: string; name: string; phone?: string; notes?: string; reschedule?: string; proof?: string; photo?: string;
@@ -21,6 +22,13 @@ export const labels: Record<string, string> = {
 export const money = (amount: number) => new Intl.NumberFormat('pt-BR', {style:'currency',currency:'BRL'}).format(amount / 100)
 export const day = () => new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Sao_Paulo'}).format(new Date())
 export const displayDate = (value: string) => value.split('-').reverse().join('/')
+export function whatsappUrl({ whatsapp, whatsappMessage }: PublicSettings) {
+  const url = 'https://wa.me/' + whatsapp
+  return whatsappMessage ? url + '?text=' + encodeURIComponent(whatsappMessage) : url
+}
+export function instagramUrl({ instagram, profession }: PublicSettings) {
+  return profession ? 'https://www.instagram.com/' + instagram + '/' : 'https://instagram.com/' + instagram
+}
 export function imageUrl(path: string, thumb = false) {
   if (!thumb) return path
   if (path.startsWith('/api/media/')) return path + '?size=480'

@@ -30,7 +30,7 @@ from pymongo.errors import ConnectionFailure, DuplicateKeyError, OperationFailur
 from pymongo.read_concern import ReadConcern
 from pymongo.write_concern import WriteConcern
 
-from .defaults import DEFAULT, SERVICES
+from .defaults import DEFAULT, DEMO_GALLERY, JOSY_CONTACT, JOSY_COPY, JOSY_GALLERY, SERVICES
 
 load_dotenv()
 DEMO = os.getenv("SEED_DEMO_DATA", "true").lower() == "true"
@@ -236,9 +236,7 @@ async def lifespan(app):
                                days={0, 1, 2, 3, 4, 5}, services=[f"demo-service-{i}" for i in range(11)]
                                ).model_dump(mode="json"), "demo": True,
             }}, upsert=True)
-        for index, (name, photo) in enumerate((("Bordô clássico", "/images/hero.webp"),
-                                                 ("Rosa delicado", "/images/pink.webp"),
-                                                 ("Detalhes dourados", "/images/gold.webp"))):
+        for index, (name, photo) in enumerate(DEMO_GALLERY):
             db.gallery.update_one({"_id": f"demo-image-{index}"}, {"$setOnInsert": {
                 **Gallery(name=name, category="Inspirações", photo=photo, order=index).model_dump(),
                 "demo": True,
@@ -468,6 +466,21 @@ def list_records(kind, query, page=0):
     )]
 
 
+def is_josy(name):
+    return name.strip().casefold() in {"josy charrine", "josy charrine – nail designer"}
+
+
+def josy_gallery(records):
+    examples = {f"demo-image-{index}": photo for index, (_, photo) in enumerate(DEMO_GALLERY)}
+    portfolio = [
+        {"id": photo.rsplit("/", 1)[-1].rsplit(".", 1)[0],
+         **Gallery(name=name, category="Trabalhos da Josy", photo=photo, order=index,
+                   featured=True).model_dump()}
+        for index, (name, photo) in enumerate(JOSY_GALLERY)
+    ]
+    return portfolio + [row for row in records if examples.get(row["id"]) != row["photo"]]
+
+
 @app.get("/api/public")
 def public():
     conf = settings()
@@ -475,11 +488,20 @@ def public():
     if DEMO:
         conf["whatsapp"] = conf["instagram"] = ""
         conf["deposit"]["instructions"] = ""
-    return {"settings": conf, "demo": DEMO, "recovery": recovery_enabled(), **{
+    josy = is_josy(conf["name"])
+    if josy:
+        conf.update(JOSY_CONTACT)
+        conf["name"] = "Josy Charrine"
+        conf["profession"] = "Nail Designer"
+        conf.update({key: value for key, value in JOSY_COPY.items() if conf[key] == DEFAULT[key]})
+    catalog = {
         kind: list_records(kind, {"active": True, **demo_record_filter(),
                                   **({"until": {"$gte": datetime.now(ZONE).date().isoformat()}} if kind == "promotions" else {})})
         for kind in ("services", "team", "gallery", "promotions")
-    }}
+    }
+    if josy:
+        catalog["gallery"] = josy_gallery(catalog["gallery"])
+    return {"settings": conf, "demo": DEMO, "recovery": recovery_enabled(), **catalog}
 
 
 @app.get("/api/admin/settings", dependencies=[Depends(admin)])
@@ -1082,7 +1104,8 @@ def cleanup_demo(data: Cleanup):
 @app.get("/manifest.webmanifest")
 def manifest():
     conf = settings()
-    return JSONResponse({"name": f"Esmalteria {conf['name']}", "short_name": conf["name"][:24],
+    name = "Josy Charrine – Nail Designer" if is_josy(conf["name"]) else f"Esmalteria {conf['name']}"
+    return JSONResponse({"name": name, "short_name": conf["name"][:24],
                          "id": "/", "start_url": "/", "scope": "/", "display": "standalone",
                          "lang": "pt-BR", "background_color": conf["colors"]["bg"],
                          "theme_color": conf["colors"]["bg"], "icons": [

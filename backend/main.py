@@ -491,6 +491,7 @@ def public():
     josy = is_josy(conf["name"])
     if josy:
         conf.update(JOSY_CONTACT)
+        conf["bookingWhatsapp"] = JOSY_CONTACT["whatsapp"]
         conf["name"] = "Josy Charrine"
         conf["profession"] = "Nail Designer"
         conf.update({key: value for key, value in JOSY_COPY.items() if conf[key] == DEFAULT[key]})

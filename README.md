@@ -64,6 +64,8 @@ docker build -t evotech-beauty:review .
 
 O Compose inicializa um replica set local de um nó no volume existente. Em um servidor MongoDB independente já configurado, habilite e inicialize o replica set antes de transferir reservas entre agendas.
 
+Com a demonstração local da Josy em execução e o Chromium instalado, rode os testes de redirecionamento com `BOOKING_TEST_URL=http://127.0.0.1:3000 CHROMIUM_PATH=/usr/bin/chromium npm run test:booking --prefix frontend`. Os testes interceptam o WhatsApp e simulam as respostas da criação de reservas.
+
 Os testes de integração criam um banco descartável com nome aleatório. A conexão precisa ter permissão para criar e remover esse banco. Nunca aponte o comando para um ambiente de clientes.
 
 ## Limitações para a revisão

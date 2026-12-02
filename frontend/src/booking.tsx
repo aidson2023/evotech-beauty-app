@@ -1,7 +1,22 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { CalendarDays, Check, Clock3, LockKeyhole } from 'lucide-react'
-import { api, day, displayDate, money, storage, upload } from './data'
+import { api, day, displayDate, money, storage, upload, whatsappUrl } from './data'
 import type { Booking, Catalog } from './data'
+
+function bookingWhatsappUrl(whatsapp: string, booking: Booking) {
+  const whatsappMessage = [
+    'Olá, Josy! Gostaria de confirmar meu agendamento.',
+    '',
+    'Nome: ' + booking.name,
+    'Serviço: ' + booking.serviceName,
+    'Data: ' + displayDate(booking.date),
+    'Horário: ' + booking.time,
+    'Valor: ' + money(booking.price),
+    '',
+    'Aguardo sua confirmação. Obrigada!',
+  ].join('\n')
+  return whatsappUrl({ whatsapp, whatsappMessage })
+}
 
 export default function BookingFlow({ catalog, initial, online, manual = false, onCreated }: { catalog: Catalog; initial: string; online: boolean; manual?: boolean; onCreated?: () => void }) {
   const [step, setStep] = useState(0)
@@ -19,6 +34,9 @@ export default function BookingFlow({ catalog, initial, online, manual = false, 
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [result, setResult] = useState<Booking>()
+  const submitting = useRef(false)
+  const bookingWhatsapp = manual ? undefined : catalog.settings.bookingWhatsapp
+  const whatsapp = bookingWhatsapp && result ? bookingWhatsappUrl(bookingWhatsapp, result) : undefined
   const svc = catalog.services.find(item => item.id === service)
   const pro = catalog.team.find(item => item.id === professional)
   const today = day()
@@ -34,22 +52,60 @@ export default function BookingFlow({ catalog, initial, online, manual = false, 
     return () => { current = false }
   }, [service, professional, date, online])
   async function submit() {
-    if (!online || busy || result) return
+    if (!online || submitting.current || result) return
+    submitting.current = true
     setBusy(true); setError('')
+    let whatsappTab: Window | null = null
+    if (bookingWhatsapp) {
+      // Open during the click to retain user activation. Navigate only after the server saves.
+      try {
+        whatsappTab = window.open('', '_blank')
+        if (whatsappTab) whatsappTab.opener = null
+      } catch {
+        whatsappTab?.close()
+        whatsappTab = null
+      }
+    }
+    let saved = false
     try {
       const booking = await api<Booking>(manual ? '/admin/bookings' : '/bookings', 'POST', { service, professional, date, time, name, phone, notes, consent, optionalSignal })
+      saved = true
       if (!manual && booking.token) storage.set('reservations', [...new Set([...storage.get<string[]>('reservations', []), booking.token])])
       setResult(booking)
       onCreated?.()
       if (photo) await upload('/bookings/' + booking.token + '/inspiration', photo).catch(() => setError('Reserva criada. A foto de inspiração não pôde ser enviada.'))
-    } catch (err) { setError((err as Error).message) }
-    finally { setBusy(false) }
+      if (bookingWhatsapp && whatsappTab && !whatsappTab.closed) {
+        try {
+          whatsappTab.location.replace(bookingWhatsappUrl(bookingWhatsapp, booking))
+        } catch {
+          whatsappTab.close()
+        }
+      }
+    } catch (err) {
+      whatsappTab?.close()
+      setError((err as Error).message)
+    } finally {
+      if (!saved) submitting.current = false
+      setBusy(false)
+    }
   }
   const ready = [Boolean(svc && pro), Boolean(time && slots?.includes(time)), name.trim().length > 0 && /^\+?[0-9 ()-]{10,22}$/.test(phone) && consent]
   const stages = ['Serviço', 'Horário', 'Seus dados', 'Revisão']
   return <section className={manual ? 'booking' : 'container page booking'}>
     {!manual && <div className="section-heading"><span className="eyebrow">RESERVA ONLINE</span><h1>Agende seu horário</h1><p>{catalog.demo ? 'Experimente uma reserva demonstrativa.' : 'Reserve seu momento de cuidado.'}</p></div>}
-    {result ? <div className="panel booking-panel"><div className="service-icon"><Check/></div><h2>Solicitação registrada</h2><p>{result.serviceName} · {displayDate(result.date)} às {result.time}</p>{error && <p role="alert" className="notice">{error}</p>}<p>Guarde o link privado para consultar a situação da reserva.</p><a className="primary" href={'#/perfil?reserva=' + result.token}>Consultar reserva</a></div> :
+    {result ? <div className="panel booking-panel">
+      <div className="service-icon"><Check/></div>
+      <h2>Solicitação registrada</h2>
+      <p>{result.serviceName} · {displayDate(result.date)} às {result.time}</p>
+      {error && <p role="alert" className="notice">{error}</p>}
+      {whatsapp && <p>Para falar com Josy sobre este agendamento, confirme o envio da mensagem no WhatsApp.</p>}
+      {whatsapp && result.status === 'aguardando_sinal' && <p>O agendamento aguarda o sinal. Consulte a reserva para ver as instruções.</p>}
+      <p>Guarde o link privado para consultar a situação da reserva.</p>
+      {whatsapp ? <div className="form-actions">
+        <a className="primary" href={whatsapp}>Abrir WhatsApp</a>
+        <a className="secondary" href={'#/perfil?reserva=' + result.token}>Consultar reserva</a>
+      </div> : <a className="primary" href={'#/perfil?reserva=' + result.token}>Consultar reserva</a>}
+    </div> :
     <>
       <ol className="steps">{stages.map((label, index) => <li key={label} aria-current={index === step ? 'step' : undefined}><span>{index < step ? <Check size={15}/> : index + 1}</span>{label}</li>)}</ol>
       <form className="panel booking-panel" onSubmit={event => { event.preventDefault(); if (step < 3 && ready[step]) { setError(''); setStep(step + 1) } else if (step === 3) void submit() }}>

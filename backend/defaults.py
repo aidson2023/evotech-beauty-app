@@ -21,6 +21,7 @@ JOSY_GALLERY = (
     ("Preto com animal print", "/images/josy-unhas-04.jpg"),
     ("Francesinha rosa", "/images/josy-unhas-03.jpg"),
     ("Francesinha branca com detalhe dourado", "/images/josy-unhas-02.jpg"),
+    ("Francesinha vermelha com detalhe cintilante", "/images/josy-unhas-01.png"),
 )
 
 DEFAULT = {

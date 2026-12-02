@@ -473,7 +473,7 @@ def is_josy(name):
 def josy_gallery(records):
     examples = {f"demo-image-{index}": photo for index, (_, photo) in enumerate(DEMO_GALLERY)}
     portfolio = [
-        {"id": photo.removeprefix("/images/").removesuffix(".jpg"),
+        {"id": photo.rsplit("/", 1)[-1].rsplit(".", 1)[0],
          **Gallery(name=name, category="Trabalhos da Josy", photo=photo, order=index,
                    featured=True).model_dump()}
         for index, (name, photo) in enumerate(JOSY_GALLERY)

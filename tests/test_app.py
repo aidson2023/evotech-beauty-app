@@ -105,6 +105,7 @@ def test_josy_portfolio_preserves_gallery_records(http):
     gallery = http.get("/api/public").json()["gallery"]
     assert [row["photo"] for row in gallery] == [
         "/images/josy-unhas-04.jpg", "/images/josy-unhas-03.jpg", "/images/josy-unhas-02.jpg",
+        "/images/josy-unhas-01.png",
     ]
     assert len({row["id"] for row in gallery}) == len(gallery)
     assert list(db.gallery.find().sort("_id")) == saved_gallery

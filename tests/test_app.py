@@ -85,7 +85,7 @@ def test_public_contacts_are_scoped_to_josy(http, monkeypatch):
     public_settings = http.get("/api/public").json()["settings"]
     assert public_settings["name"] == "Josy Charrine"
     assert public_settings["profession"] == "Nail Designer"
-    assert public_settings["whatsapp"] == "5561993612172"
+    assert public_settings["whatsapp"] == public_settings["bookingWhatsapp"] == "5561993612172"
     assert public_settings["instagram"] == "josy_charrine_nails"
     assert public_settings["whatsappMessage"] == (
         "Olá, Josy! Conheci seu aplicativo e gostaria de saber mais sobre seus serviços e horários disponíveis."
@@ -97,7 +97,7 @@ def test_public_contacts_are_scoped_to_josy(http, monkeypatch):
     other_settings = http.get("/api/public").json()["settings"]
     assert other_settings["name"] == "Talita"
     assert other_settings["whatsapp"] == other_settings["instagram"] == ""
-    assert "profession" not in other_settings and "whatsappMessage" not in other_settings
+    assert {"profession", "whatsappMessage", "bookingWhatsapp"}.isdisjoint(other_settings)
 
 
 def test_josy_portfolio_preserves_gallery_records(http):

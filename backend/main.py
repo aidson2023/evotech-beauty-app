@@ -188,9 +188,23 @@ def settings():
     }).model_dump(mode="json")
 
 
+def public_demo_access():
+    return DEMO and os.getenv("DEMO_PUBLIC_ACCESS", "false").strip().lower() == "true"
+
+
+def demo_record_filter():
+    if public_demo_access():
+        return {"demo": True}
+    return {} if DEMO else {"demo": {"$ne": True}}
+
+
+def visible_booking(entry):
+    return entry.get("demo") is True if public_demo_access() else DEMO or not entry.get("demo")
+
+
 @asynccontextmanager
 async def lifespan(app):
-    if PROD and DEMO and len(os.getenv("DEMO_ACCESS_PASSWORD", "")) < 16:
+    if PROD and DEMO and not public_demo_access() and len(os.getenv("DEMO_ACCESS_PASSWORD", "")) < 16:
         raise RuntimeError("Configure DEMO_ACCESS_PASSWORD com pelo menos 16 caracteres.")
     db.command("ping")
     db.sessions.create_index("expiry", expireAfterSeconds=0)
@@ -256,26 +270,29 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
 @app.middleware("http")
 async def protect(request: Request, call_next):
     path = request.url.path
-    password = os.getenv("DEMO_ACCESS_PASSWORD", "")
-    if DEMO and password and path != "/health":
+    password = os.getenv("DEMO_ACCESS_PASSWORD", "") if DEMO and not public_demo_access() else ""
+    robots = {"X-Robots-Tag": "noindex, nofollow"} if DEMO else {}
+    uncached = {**robots, "Cache-Control": "no-store"}
+    if password and path not in {"/health", "/robots.txt"}:
         expected = "Basic " + base64.b64encode(f"evotech:{password}".encode()).decode()
         if not secrets.compare_digest(request.headers.get("authorization", "").encode(), expected.encode()):
             return Response("Acesso privado à demonstração.", status_code=401,
-                            headers={"WWW-Authenticate": 'Basic realm="EvoTech"', "Cache-Control": "no-store"})
+                            headers={**uncached, "WWW-Authenticate": 'Basic realm="EvoTech"'})
     if request.method not in {"GET", "HEAD", "OPTIONS"}:
         origin = request.headers.get("origin")
         allowed = os.getenv("APP_ORIGIN")
         if (request.headers.get("sec-fetch-site") == "cross-site" or
                 (origin and origin != (allowed or f"{request.url.scheme}://{request.headers.get('host')}"))):
-            return Response(status_code=403, headers={"Cache-Control": "no-store"})
+            return Response(status_code=403, headers=uncached)
         if request.headers.get("content-type", "").lower().startswith("multipart/form-data"):
             length = request.headers.get("content-length", "")
             if not length.isdecimal():
-                return Response(status_code=411, headers={"Cache-Control": "no-store"})
+                return Response(status_code=411, headers=uncached)
             if len(length) > 9 or int(length) > 9 * 1024 * 1024:
                 return JSONResponse({"detail": "O limite da imagem é 8 MB."}, status_code=413,
-                                    headers={"Cache-Control": "no-store"})
+                                    headers=uncached)
     response = await call_next(request)
+    response.headers.update(robots)
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
@@ -284,7 +301,7 @@ async def protect(request: Request, call_next):
         "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
     )
     public_media = path.startswith("/api/media/") and response.status_code in {200, 304}
-    if (DEMO and password and path != "/offline.html") or (path.startswith("/api/") and not public_media):
+    if (password and path != "/offline.html") or (path.startswith("/api/") and not public_media):
         response.headers["Cache-Control"] = "no-store"
     elif path.startswith("/images/") and response.status_code in {200, 304}:
         response.headers["Cache-Control"] = "public, max-age=3600"
@@ -303,6 +320,12 @@ async def invalid_request(request, error):
 @app.exception_handler(PyMongoError)
 async def database_error(request, error):
     return JSONResponse({"detail": "Banco de dados indisponível. Tente novamente."}, status_code=503)
+
+
+@app.get("/robots.txt")
+def robots_txt():
+    rules = "User-agent: *\nDisallow: /api/admin/\n" if DEMO else "User-agent: *\nDisallow:\n"
+    return Response(rules, media_type="text/plain", headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/health")
@@ -453,7 +476,7 @@ def public():
         conf["whatsapp"] = conf["instagram"] = ""
         conf["deposit"]["instructions"] = ""
     return {"settings": conf, "demo": DEMO, "recovery": recovery_enabled(), **{
-        kind: list_records(kind, {"active": True, **({"demo": {"$ne": True}} if not DEMO else {}),
+        kind: list_records(kind, {"active": True, **demo_record_filter(),
                                   **({"until": {"$gte": datetime.now(ZONE).date().isoformat()}} if kind == "promotions" else {})})
         for kind in ("services", "team", "gallery", "promotions")
     }}
@@ -494,7 +517,7 @@ def collection(kind):
 @app.get("/api/admin/catalog/{kind}", dependencies=[Depends(admin)])
 def catalog(kind: str, page: int = 0):
     collection(kind)
-    return list_records(kind, {"demo": {"$ne": True}} if not DEMO else {}, max(0, page))
+    return list_records(kind, demo_record_filter(), max(0, page))
 
 
 @app.put("/api/admin/catalog/{kind}/{item}", dependencies=[Depends(admin)])
@@ -508,7 +531,7 @@ def write_catalog(kind: str, item: IDENT, data: dict):
     if kind == "team" and (parsed["start"] >= parsed["end"] or parsed["breakStart"] > parsed["breakEnd"]):
         raise HTTPException(422, "Confira os horários da profissional.")
     try:
-        target.update_one({"_id": item}, {"$set": parsed, "$setOnInsert": {"demo": DEMO}}, upsert=True)
+        target.update_one({"_id": item, **({"demo": True} if public_demo_access() else {})}, {"$set": parsed, "$setOnInsert": {"demo": DEMO}}, upsert=True)
     except DuplicateKeyError:
         raise HTTPException(409, "Já existe um lançamento com esses dados.") from None
     return {"id": item}
@@ -516,7 +539,7 @@ def write_catalog(kind: str, item: IDENT, data: dict):
 
 @app.delete("/api/admin/catalog/gallery/{item}", dependencies=[Depends(admin)])
 def delete_gallery(item: IDENT):
-    db.gallery.delete_one({"_id": item})
+    db.gallery.delete_one({"_id": item, **({"demo": True} if public_demo_access() else {})})
     return {"ok": True}
 
 
@@ -545,7 +568,7 @@ def conflicts(entries, start, end):
 
 
 def entities(service, professional, day, session=None):
-    query = {"active": True, **({"demo": {"$ne": True}} if not DEMO else {})}
+    query = {"active": True, **demo_record_filter()}
     svc = db.services.find_one({"_id": service, **query}, session=session)
     pro = db.team.find_one({"_id": professional, **query, "services": service}, session=session)
     if not svc or not pro:
@@ -648,7 +671,7 @@ def lookup(token):
     calendar = db.calendars.find_one({"entries.token": hashed})
     if calendar:
         for entry in active_entries(calendar["entries"]):
-            if entry.get("token") == hashed and (DEMO or not entry["demo"]):
+            if entry.get("token") == hashed and visible_booking(entry):
                 return entry
     raise HTTPException(404, "Reserva não encontrada.")
 
@@ -808,7 +831,7 @@ def manual_booking(data: Booking):
 @app.post("/api/admin/blocks", dependencies=[Depends(admin)])
 def add_block(data: Block):
     start, end = minute(data.start), minute(data.end)
-    if start >= end or not db.team.find_one({"_id": data.professional}):
+    if start >= end or not db.team.find_one({"_id": data.professional, **demo_record_filter()}):
         raise HTTPException(422, "Confira a profissional e o período.")
     def add(entries):
         if conflicts(entries, start, end):
@@ -831,7 +854,7 @@ MOVABLE = {"pendente", "confirmado", "aguardando_sinal", "em_analise"}
 
 def movable_entry(entries, item):
     for entry in active_entries(entries):
-        if entry["id"] == item and (DEMO or not entry["demo"]):
+        if entry["id"] == item and visible_booking(entry):
             if entry["status"] not in MOVABLE or not entry.get("service"):
                 raise HTTPException(409, "A reserva não pode ser reagendada neste estado.")
             return entry
@@ -931,7 +954,7 @@ TRANSITIONS = {
 @app.patch("/api/admin/bookings/{professional}/{day}/{item}", dependencies=[Depends(admin)])
 def update_booking(professional: IDENT, day: date, item: IDENT, data: Status):
     def update(entry):
-        if (entry["demo"] and not DEMO) or data.status not in TRANSITIONS.get(entry["status"], set()):
+        if not visible_booking(entry) or data.status not in TRANSITIONS.get(entry["status"], set()):
             raise HTTPException(409, "Mudança de status indisponível.")
         amount = entry.get("paid", 0)
         if entry["status"] == "em_analise" and data.status == "confirmado":
@@ -952,7 +975,7 @@ def bookings(start, end, professional=None):
         query["professional"] = professional
     rows = [{key: value for key, value in entry.items() if key not in {"token", "pix", "instructions"}}
             for record in db.calendars.find(query).sort("date", 1) for entry in active_entries(record["entries"])
-            if DEMO or not entry["demo"]]
+            if visible_booking(entry)]
     return sorted(rows, key=lambda row: (row["date"], row["start"]))
 
 
@@ -965,9 +988,7 @@ def list_bookings(start: date, end: date, professional: IDENT | None = None, pag
 
 def reports(start, end, professional=None):
     rows = bookings(start, end, professional)
-    expenses = list(db.expenses.find({"date": period(start, end)}, {"_id": 0}))
-    if not DEMO:
-        expenses = [row for row in expenses if not row.get("demo")]
+    expenses = list(db.expenses.find({"date": period(start, end), **demo_record_filter()}, {"_id": 0}))
     by_day, by_professional = {}, {}
     income = 0
     for row in rows:
@@ -1020,13 +1041,13 @@ def client_export(start: date, end: date):
 
 @app.delete("/api/admin/clients/{phone}", dependencies=[Depends(admin)])
 def delete_client(phone: Annotated[str, StringConstraints(pattern=r"^\d{10,15}$")]):
-    match = {"phone": phone, **({"demo": {"$ne": True}} if not DEMO else {})}
+    match = {"phone": phone, **demo_record_filter()}
     query = {"entries": {"$elemMatch": match}}
     while (record := db.calendars.find_one(query)) is not None:
         def anonymize(entries):
             output, assets = [], []
             for entry in entries:
-                if entry.get("phone") == phone and (DEMO or not entry["demo"]):
+                if entry.get("phone") == phone and visible_booking(entry):
                     assets.extend(entry.get(key) for key in ("photo", "proof"))
                     entry = {**entry, "name": "Cliente anonimizada", "phone": "", "notes": "",
                              "reschedule": "", "photo": "", "proof": ""}
@@ -1036,7 +1057,7 @@ def delete_client(phone: Annotated[str, StringConstraints(pattern=r"^\d{10,15}$"
         assets = change_calendar(record["professional"], record["date"], anonymize)
         for asset in filter(None, assets):
             files.delete(ObjectId(asset))
-    db.clients.delete_many({"phone": phone, **({"demo": {"$ne": True}} if not DEMO else {})})
+    db.clients.delete_many({"phone": phone, **demo_record_filter()})
     return {"ok": True}
 
 

@@ -20,6 +20,7 @@ os.environ.update({
     "ADMIN_EMAIL": "admin@example.invalid",
     "ADMIN_PASSWORD": "test-only-password-very-long",
     "DEMO_ACCESS_PASSWORD": "",
+    "DEMO_PUBLIC_ACCESS": "false",
 })
 
 from backend.main import ZONE, app, change_entry, client, db, lookup, now
@@ -422,3 +423,91 @@ def test_account_recovery_single_use_and_login_throttle(http, monkeypatch):
     for _ in range(12):
         assert http.post("/api/admin/login", json={**login, "password": "wrong"}).status_code == 401
     assert http.post("/api/admin/login", json=login).status_code == 429
+
+
+def test_production_demo_access_modes(http, monkeypatch, tmp_path):
+    from backend import main
+
+    (tmp_path / "index.html").write_text('<div id="root"></div>')
+    monkeypatch.setattr(main, "ROOT", str(tmp_path))
+    monkeypatch.setattr(main, "PROD", True)
+    monkeypatch.delenv("DEMO_ACCESS_PASSWORD")
+    with pytest.raises(RuntimeError, match="DEMO_ACCESS_PASSWORD"):
+        with TestClient(app):
+            pass
+
+    monkeypatch.setenv("DEMO_PUBLIC_ACCESS", "true")
+    with TestClient(app, base_url="https://testserver") as browser:
+        home = browser.get("/")
+        assert home.status_code == 200 and "id=\"root\"" in home.text
+        assert "www-authenticate" not in home.headers
+        assert home.headers["x-robots-tag"] == "noindex, nofollow"
+        assert browser.get("/robots.txt").status_code == 200
+        assert browser.get("/api/public").json()["demo"] is True
+        assert browser.get("/api/admin/settings").status_code == 401
+        admin_login(browser)
+        assert browser.get("/api/admin/settings").status_code == 200
+
+    monkeypatch.setenv("DEMO_ACCESS_PASSWORD", "private-demo-test-password")
+    with TestClient(app) as browser:
+        assert browser.get("/").status_code == 200
+
+    monkeypatch.setenv("DEMO_PUBLIC_ACCESS", "false")
+    with TestClient(app) as browser:
+        blocked = browser.get("/")
+        assert blocked.status_code == 401 and "Basic" in blocked.headers["www-authenticate"]
+        assert blocked.headers["x-robots-tag"] == "noindex, nofollow"
+        assert browser.get("/health").status_code == 200
+        credentials = ("evotech", "private-demo-test-password")
+        assert browser.get("/", auth=credentials).status_code == 200
+        assert browser.get("/api/admin/settings", auth=credentials).status_code == 401
+
+
+def test_public_demo_keeps_real_reservations_and_proofs_private(http, monkeypatch):
+    from bson import ObjectId
+    from backend import main
+
+    chosen = future()
+    admin_login(http)
+    config = http.get("/api/admin/settings").json()
+    config["deposit"].update(required=True, pix="private-configured-key", instructions="private-instructions")
+    assert http.put("/api/admin/settings", json=config).status_code == 200
+
+    monkeypatch.setattr(main, "DEMO", False)
+    for kind, key in (("services", "demo-service-0"), ("team", "demo-professional-0")):
+        record = db[kind].find_one({"_id": key})
+        db[kind].insert_one({**record, "_id": "real-record", "demo": False,
+                             **({"services": ["real-record"]} if kind == "team" else {})})
+    original = http.post("/api/bookings", json={
+        **reservation(chosen), "service": "real-record", "professional": "real-record",
+    })
+    assert original.status_code == 201
+    real = original.json()
+
+    monkeypatch.setattr(main, "DEMO", True)
+    monkeypatch.setenv("DEMO_PUBLIC_ACCESS", "true")
+    http.cookies.clear()
+    public = http.get("/api/public").json()
+    assert public["settings"]["deposit"]["pix"] == public["settings"]["deposit"]["instructions"] == ""
+    assert all(row["demo"] for kind in ("services", "team") for row in public[kind])
+    assert http.post("/api/bookings", json={
+        **reservation(chosen), "service": "real-record", "professional": "real-record",
+    }).status_code == 404
+    assert http.post("/api/bookings/" + real["token"] + "/cancel").status_code == 404
+    assert http.get("/api/bookings/" + real["token"]).status_code == 404
+
+    demo = book(http, chosen)
+    url = "/api/bookings/" + demo["token"]
+    status = http.get(url)
+    assert demo["demo"] is True and status.json()["pix"] == ""
+    assert status.headers["cache-control"] == "no-store"
+    assert http.post(url + "/proof", files={"file": ("proof.png", image(), "image/png")}).status_code == 200
+    proof = lookup(demo["token"])["proof"]
+    assert db.fs.files.find_one({"_id": ObjectId(proof)})["public"] is False
+    assert http.get("/api/media/" + proof).status_code == 404
+    assert http.get("/api/admin/media/" + proof).status_code == 401
+    admin_login(http)
+    attachment = http.get("/api/admin/media/" + proof)
+    assert attachment.status_code == 200 and attachment.headers["cache-control"] == "no-store"
+    rows = http.get("/api/admin/bookings", params={"start": chosen, "end": chosen}).json()["items"]
+    assert [row["id"] for row in rows] == [demo["id"]]

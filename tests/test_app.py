@@ -80,6 +80,46 @@ def test_public_and_authorization(http):
     assert http.post("/api/bookings", headers={"Origin": "https://unrelated.invalid"}, json={}).status_code == 403
 
 
+def test_public_contacts_are_scoped_to_josy(http, monkeypatch):
+    monkeypatch.setenv("DEMO_PUBLIC_ACCESS", "true")
+    public_settings = http.get("/api/public").json()["settings"]
+    assert public_settings["name"] == "Josy Charrine"
+    assert public_settings["profession"] == "Nail Designer"
+    assert public_settings["whatsapp"] == "5561993612172"
+    assert public_settings["instagram"] == "josy_charrine_nails"
+    assert public_settings["whatsappMessage"] == (
+        "Olá, Josy! Conheci seu aplicativo e gostaria de saber mais sobre seus serviços e horários disponíveis."
+    )
+    assert db.config.find_one({"_id": "settings"}) is None
+    assert http.get("/api/admin/settings").status_code == 401
+
+    db.config.insert_one({"_id": "settings", "name": "Talita"})
+    other_settings = http.get("/api/public").json()["settings"]
+    assert other_settings["name"] == "Talita"
+    assert other_settings["whatsapp"] == other_settings["instagram"] == ""
+    assert "profession" not in other_settings and "whatsappMessage" not in other_settings
+
+
+def test_josy_portfolio_preserves_gallery_records(http):
+    saved_gallery = list(db.gallery.find().sort("_id"))
+    gallery = http.get("/api/public").json()["gallery"]
+    assert [row["photo"] for row in gallery] == [
+        "/images/josy-unhas-04.jpg", "/images/josy-unhas-03.jpg", "/images/josy-unhas-02.jpg",
+    ]
+    assert len({row["id"] for row in gallery}) == len(gallery)
+    assert list(db.gallery.find().sort("_id")) == saved_gallery
+
+    db.gallery.update_one({"_id": "demo-image-0"}, {"$set": {"photo": "/images/custom.jpg"}})
+    gallery = http.get("/api/public").json()["gallery"]
+    assert gallery[-1]["photo"] == "/images/custom.jpg"
+
+    db.config.insert_one({"_id": "settings", "name": "Talita"})
+    gallery = http.get("/api/public").json()["gallery"]
+    assert [row["photo"] for row in gallery] == [
+        "/images/custom.jpg", "/images/pink.webp", "/images/gold.webp",
+    ]
+
+
 def test_parallel_booking_blocks_overlaps_but_not_other_professionals(http):
     day = future()
     entries = [reservation(day, time="09:00" if i % 2 == 0 else "09:15") for i in range(10)]

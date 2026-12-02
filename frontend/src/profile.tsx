@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import { CalendarDays, Download, LockKeyhole } from 'lucide-react'
-import { api, displayDate, labels, money, promptInstall, storage, upload } from './data'
+import { api, displayDate, labels, money, promptInstall, storage, upload, whatsappUrl } from './data'
 import type { Booking, Catalog } from './data'
 
 export default function Profile({ catalog, initial, children }: { catalog: Catalog; initial: string; children: ReactNode }) {
@@ -51,7 +51,7 @@ export default function Profile({ catalog, initial, children }: { catalog: Catal
       </div>
       <div className="panel"><div className="service-icon"><Download/></div><h2>Instalar aplicativo</h2><p>Adicione um atalho à tela inicial.</p><button className="secondary" onClick={async () => { if (!await promptInstall()) setShowInstall(!showInstall) }}>Instalar ou ver instruções</button>
       {showInstall && <p>No Android, abra o menu do navegador e selecione “Instalar aplicativo”. No iPhone, use Safari, toque em Compartilhar e selecione “Adicionar à Tela de Início”.</p>}
-      {catalog.settings.whatsapp && <p><a href={'https://wa.me/' + catalog.settings.whatsapp}>Falar pelo WhatsApp</a></p>}</div>
+      {catalog.settings.whatsapp && <p><a href={whatsappUrl(catalog.settings)}>Falar pelo WhatsApp</a></p>}</div>
     </div>
     {busy && <p role="status">Carregando…</p>}{error && <p role="alert" className="notice">{error}</p>}{feedback && <p role="status" className="notice">{feedback}</p>}
     {selected && <article className="panel reservation"><h2>{selected.serviceName}</h2><p>{displayDate(selected.date)} às {selected.time} · {selected.professionalName}</p><strong className="status">{labels[selected.status]}</strong>

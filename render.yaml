@@ -19,5 +19,5 @@ services:
         sync: false
       - key: ADMIN_PASSWORD
         sync: false
-      - key: DEMO_ACCESS_PASSWORD
-        sync: false
+      - key: DEMO_PUBLIC_ACCESS
+        value: "true"

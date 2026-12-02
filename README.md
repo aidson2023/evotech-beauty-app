@@ -9,7 +9,7 @@ Requisitos: Node.js 24, Python 3.12 e MongoDB 8 em replica set, ou Docker com Co
 1. Copie `.env.example` para `.env`. Preencha `ADMIN_EMAIL` com um endereço de teste e gere uma senha com pelo menos 14 caracteres. Para a avaliação local, use `APP_ENV=development`.
 2. Com Docker, rode `docker compose up --build`. A aplicação fica em http://127.0.0.1:3000 e o MongoDB usa um volume independente. Fora do Docker, inicie o MongoDB no endereço configurado e rode `./scripts/install.sh` e `./scripts/start.sh`.
 3. Acesse a página inicial ou o painel em http://127.0.0.1:3000/#/admin. As credenciais de inicialização somente criam a conta se ela ainda não existir.
-4. Para revisão com alterações em tempo real, mantenha a API na porta 3000 e rode `npm run dev --prefix frontend`. Para usar o build completo em um ambiente de prévia, rode `npm run build --prefix frontend` e `npm run dev` na raiz. O comando de prévia escuta em todas as interfaces. Use somente um portal com autenticação ou preencha `DEMO_ACCESS_PASSWORD`.
+4. Para revisão com alterações em tempo real, mantenha a API na porta 3000 e rode `npm run dev --prefix frontend`. Para usar o build completo em um ambiente de prévia, rode `npm run build --prefix frontend` e `npm run dev` na raiz. O comando de prévia escuta em todas as interfaces. Use o acesso público apenas com dados fictícios.
 
 O navegador usa BRL e o calendário usa o fuso America/Sao_Paulo. O preço e os valores financeiros são persistidos como centavos inteiros. O manifesto e os ícones são servidos pela mesma origem do aplicativo.
 
@@ -37,7 +37,15 @@ O navegador usa BRL e o calendário usa o fuso America/Sao_Paulo. O preço e os 
 
 Crie um projeto/banco e um usuário do Atlas exclusivos da instalação. Dê ao usuário permissão de leitura e escrita apenas nesse banco e configure a lista de rede com os IPs de saída aplicáveis ao serviço Render. Configure `MONGO_URL` com a URI TLS do Atlas e `DB_NAME` com o nome do banco. Variáveis secretas devem ser inseridas no painel da hospedagem.
 
-O Blueprint `render.yaml` usa Docker e plano gratuito. Configure `APP_ORIGIN` com a origem HTTPS exata, sem barra final. Preencha `ADMIN_EMAIL` e `ADMIN_PASSWORD`. Para proteger a demo hospedada, defina `DEMO_ACCESS_PASSWORD` com pelo menos 16 caracteres. A autenticação HTTP da apresentação usa o usuário `evotech`; a sessão administrativa é separada. `/health` verifica a conexão do banco. Após iniciar, confira login, envio de imagem, manifesto, reserva de teste e expiração.
+O Blueprint `render.yaml` usa Docker e plano gratuito. Configure `APP_ORIGIN` com a origem HTTPS exata, sem barra final. Preencha `ADMIN_EMAIL` e `ADMIN_PASSWORD` para criar a conta administrativa na primeira inicialização. `/health` verifica a conexão do banco.
+
+### Acesso à demonstração
+
+- Com `SEED_DEMO_DATA=true` e `DEMO_PUBLIC_ACCESS=true`, a URL abre diretamente na página inicial e não pede usuário ou senha de demonstração, mesmo que `DEMO_ACCESS_PASSWORD` ainda esteja configurada. O painel em `/#/admin` mantém o login por e-mail e senha.
+- Para uma demonstração privada, defina `DEMO_PUBLIC_ACCESS=false` e, em produção, configure `DEMO_ACCESS_PASSWORD` com pelo menos 16 caracteres. A autenticação HTTP da demonstração privada usa o usuário `evotech` e é separada do login do painel. Se omitida, `DEMO_PUBLIC_ACCESS` equivale a `false`.
+- A demonstração pública exibe o catálogo marcado como fictício e só aceita reservas simuladas. Chaves Pix e contatos reais são omitidos. Consultar uma reserva exige o link privado, e a leitura dos comprovantes exige sessão administrativa.
+- Ambos os modos de demonstração enviam `X-Robots-Tag: noindex, nofollow`. O arquivo `robots.txt` bloqueia o rastreamento da API administrativa e permite que rastreadores leiam a diretiva de desindexação na página inicial.
+- A variável só afeta o modo demonstração e não exige migração. Use um banco dedicado à demo e publique apenas imagens e conteúdo fictícios ou aprovados.
 
 O Render gratuito pode suspender o serviço por inatividade e levar tempo para atender a primeira requisição. O plano gratuito tem cotas, filesystem efêmero e restrições de rede. Verifique as cotas atuais do Render e do Atlas antes de uma apresentação. Os uploads ficam no GridFS e consomem a cota do Atlas. O aplicativo não gera tráfego para manter o serviço ativo.
 
